@@ -1,0 +1,226 @@
+{
+  "id": "taskos-bridge",
+  "name": "Task OS Bridge",
+  "description": "Bridge OpenClaw agent actions with Task OS changesets and agent assignment updates.",
+  "version": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "description": "Task OS API base URL, e.g. http://localhost:8787"
+      },
+      "apiToken": {
+        "type": "string",
+        "description": "Bearer token for Task OS write APIs (/changesets:*)."
+      },
+      "agentApiToken": {
+        "type": "string",
+        "description": "Bearer token for Task OS agent APIs (/agent/tasks/*)."
+      },
+      "autoApply": {
+        "type": "boolean",
+        "default": true,
+        "description": "When policyDecision is ALLOW, auto-apply proposed changesets."
+      },
+      "defaultListId": {
+        "type": "string",
+        "description": "Default listId used by task create tool when listId is omitted."
+      },
+      "sessionPrefix": {
+        "type": "string",
+        "default": "taskos:",
+        "description": "Session key prefix for Task OS routed runs, used by agent_end sync."
+      },
+      "syncAgentOutcome": {
+        "type": "boolean",
+        "default": false,
+        "description": "If true, sync OpenClaw agent_end result back to /agent/tasks/:id/update."
+      },
+      "inboundPath": {
+        "type": "string",
+        "default": "/plugins/taskos-bridge/webhook/task-assigned",
+        "description": "HTTP path for Task OS assignment webhook."
+      },
+      "inboundToken": {
+        "type": "string",
+        "description": "Shared secret for inbound Task OS webhook auth (Authorization Bearer or x-taskos-bridge-token)."
+      },
+      "inboundSignatureSecret": {
+        "type": "string",
+        "description": "Optional HMAC secret for X-TaskOS-Signature verification."
+      },
+      "inboundSignatureMaxSkewSeconds": {
+        "type": "number",
+        "default": 300,
+        "description": "Allowed clock skew for X-TaskOS-Timestamp validation."
+      },
+      "inboundMaxBodyBytes": {
+        "type": "number",
+        "default": 262144,
+        "description": "Maximum inbound webhook payload size in bytes."
+      },
+      "inboundDedupeTtlSeconds": {
+        "type": "number",
+        "default": 1800,
+        "description": "In-memory dedupe window for webhook events."
+      },
+      "eventsBridgeEnabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable outbound bridge by connecting from OpenClaw to Task OS /events stream."
+      },
+      "bridgeTaskCreated": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, also bridge task.created events to OpenClaw hooks (uses assigneeAgentId or defaultAgentId)."
+      },
+      "eventsHeartbeatSeconds": {
+        "type": "number",
+        "default": 5,
+        "description": "SSE heartbeat timeout/reconnect interval seconds for Task OS /events."
+      },
+      "eventsStartCursor": {
+        "type": "number",
+        "default": 0,
+        "description": "Start cursor for Task OS /events subscription. 0 means stream from latest connection point."
+      },
+      "eventsAuthToken": {
+        "type": "string",
+        "description": "Optional bearer token override for /events; falls back to agentApiToken then apiToken."
+      },
+      "openclawAgentHookUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18789/hooks/agent",
+        "description": "OpenClaw hook endpoint used to dispatch assigned tasks to agents."
+      },
+      "openclawAgentHookToken": {
+        "type": "string",
+        "description": "Hook token used when forwarding assignment payloads to OpenClaw /hooks/agent."
+      },
+      "openclawAgentName": {
+        "type": "string",
+        "default": "TaskOS",
+        "description": "name field passed to /hooks/agent."
+      },
+      "defaultAgentId": {
+        "type": "string",
+        "description": "Fallback OpenClaw agentId when webhook payload has no assigneeAgentId."
+      },
+      "subAgentBindings": {
+        "type": "array",
+        "description": "Optional source-agent to child-agent routing with delivery channel binding.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sourceAgentId": { "type": "string" },
+            "childAgentId": { "type": "string" },
+            "childAgentName": { "type": "string" },
+            "channel": { "type": "string" },
+            "groupId": { "type": "string" }
+          },
+          "required": ["sourceAgentId", "childAgentId", "channel", "groupId"]
+        }
+      },
+      "acceptEventTypes": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Optional allowlist of accepted event types for inbound webhook."
+      },
+      "deliverAgentReply": {
+        "type": "boolean",
+        "default": false,
+        "description": "Forwarded /hooks/agent deliver flag."
+      },
+      "deliverChannel": {
+        "type": "string",
+        "description": "Optional /hooks/agent channel override."
+      },
+      "deliverTo": {
+        "type": "string",
+        "description": "Optional /hooks/agent target override."
+      },
+      "agentProvider": {
+        "type": "string",
+        "description": "Provider override for /hooks/agent dispatch. Required when tool schema preflight is enabled."
+      },
+      "agentModel": {
+        "type": "string",
+        "description": "Model override for dispatched hook runs. Required when tool schema preflight is enabled."
+      },
+      "compatibleToolSchemaProviders": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Provider allowlist used by preflight before dispatch."
+      },
+      "compatibleToolSchemaModelHints": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Model name hint allowlist used by preflight before dispatch."
+      },
+      "enforceToolSchemaPreflight": {
+        "type": "boolean",
+        "default": true,
+        "description": "If true, reject dispatch when provider/model does not match compatible tool schema hints."
+      },
+      "agentThinking": {
+        "type": "string",
+        "description": "Optional thinking level override for dispatched hook runs."
+      },
+      "agentTimeoutSeconds": {
+        "type": "number",
+        "description": "Optional timeoutSeconds passed to /hooks/agent."
+      },
+      "syncAssignmentDispatchState": {
+        "type": "boolean",
+        "default": true,
+        "description": "If true, set Task OS agent task state to in_progress after successful dispatch."
+      },
+      "dispatchUnassignedEvents": {
+        "type": "boolean",
+        "default": false,
+        "description": "If true, unassigned task events may fall back to defaultAgentId for dispatch. Keep false to prevent accidental fan-out."
+      }
+    }
+  },
+  "uiHints": {
+    "baseUrl": { "label": "Task OS Base URL" },
+    "apiToken": { "label": "Task OS API Token", "sensitive": true },
+    "agentApiToken": { "label": "Task OS Agent API Token", "sensitive": true },
+    "autoApply": { "label": "Auto Apply ALLOW Changesets" },
+    "defaultListId": { "label": "Default List ID" },
+    "sessionPrefix": { "label": "Task Session Prefix", "placeholder": "taskos:" },
+    "syncAgentOutcome": { "label": "Sync Agent End Status" },
+    "inboundPath": { "label": "Inbound Webhook Path" },
+    "inboundToken": { "label": "Inbound Webhook Token", "sensitive": true },
+    "inboundSignatureSecret": { "label": "Inbound Signature Secret", "sensitive": true },
+    "inboundSignatureMaxSkewSeconds": { "label": "Inbound Signature Max Skew Seconds" },
+    "inboundMaxBodyBytes": { "label": "Inbound Max Body Bytes" },
+    "inboundDedupeTtlSeconds": { "label": "Inbound Dedupe TTL Seconds" },
+    "eventsBridgeEnabled": { "label": "Events Bridge Enabled" },
+    "bridgeTaskCreated": { "label": "Bridge Task Created Events" },
+    "eventsHeartbeatSeconds": { "label": "Events Heartbeat Seconds" },
+    "eventsStartCursor": { "label": "Events Start Cursor" },
+    "eventsAuthToken": { "label": "Events Auth Token", "sensitive": true },
+    "openclawAgentHookUrl": { "label": "OpenClaw Hook URL" },
+    "openclawAgentHookToken": { "label": "OpenClaw Hook Token", "sensitive": true },
+    "openclawAgentName": { "label": "OpenClaw Hook Name" },
+    "defaultAgentId": { "label": "Default Agent ID" },
+    "subAgentBindings": { "label": "Sub-Agent Bindings" },
+    "acceptEventTypes": { "label": "Accepted Event Types" },
+    "deliverAgentReply": { "label": "Deliver Agent Reply" },
+    "deliverChannel": { "label": "Deliver Channel" },
+    "deliverTo": { "label": "Deliver Target" },
+    "agentProvider": { "label": "Agent Provider Override" },
+    "agentModel": { "label": "Agent Model Override" },
+    "compatibleToolSchemaProviders": { "label": "Tool Schema Compatible Providers" },
+    "compatibleToolSchemaModelHints": { "label": "Tool Schema Compatible Model Hints" },
+    "enforceToolSchemaPreflight": { "label": "Enforce Tool Schema Preflight" },
+    "agentThinking": { "label": "Agent Thinking Override" },
+    "agentTimeoutSeconds": { "label": "Agent Timeout Seconds" },
+    "syncAssignmentDispatchState": { "label": "Sync Assignment Dispatch State" },
+    "dispatchUnassignedEvents": { "label": "Dispatch Unassigned Events" }
+  }
+}

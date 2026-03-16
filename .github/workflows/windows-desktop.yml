@@ -1,0 +1,49 @@
+name: Windows Desktop Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'desktop-win-v*'
+
+jobs:
+  build-windows-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows desktop app
+        run: pnpm build:desktop:windows
+
+      - name: Upload Windows desktop bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-os-windows-desktop
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            apps/web/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            apps/web/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            apps/web/src-tauri/target/x86_64-pc-windows-msvc/release/task-os-desktop.exe

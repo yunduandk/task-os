@@ -1,0 +1,19 @@
+{
+  "name": "task-os",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@10.17.0",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "dev:web": "pnpm -C ./apps/web dev",
+    "dev:desktop": "pnpm -C ./apps/web dev:desktop",
+    "build": "pnpm -r build",
+    "build:desktop": "pnpm -C ./apps/web build:desktop",
+    "build:desktop:windows": "pnpm -C ./apps/web build:desktop:windows",
+    "build:desktop:windows:oneclick": "powershell -ExecutionPolicy Bypass -File ./scripts/build-windows-desktop.ps1",
+    "lint": "pnpm -r lint",
+    "test": "pnpm -r test",
+    "taskos": "node ./scripts/taskos-cli.mjs"
+  }
+}

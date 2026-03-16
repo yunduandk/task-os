@@ -1,0 +1,25 @@
+node_modules
+dist
+.DS_Store
+.env
+.env.*
+!.env.example
+target
+apps/web/src-tauri/target
+logs
+*.db
+
+# local dev secrets
+.dev.tokens.json
+sync.sh
+deploy.sh
+deploy-remote.sh
+
+# playwright
+playwright-report
+test-results
+.playwright
+
+# drizzle generated
+drizzle/meta
+**/drizzle/meta

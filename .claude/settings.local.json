@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(docker info:*)",
+      "Bash(docker compose:*)",
+      "Bash(open:*)",
+      "Bash(pnpm db:migrate:*)",
+      "Bash(pnpm dev:*)",
+      "Bash(ssh:*)",
+      "Bash(brew list:*)",
+      "Bash(brew install:*)",
+      "Bash(sshpass:*)",
+      "Bash(export:*)",
+      "Bash(curl:*)",
+      "Bash(rsync:*)",
+      "Bash(pnpm drizzle-kit:*)",
+      "Bash(PGPASSWORD=postgres psql:*)",
+      "Bash(docker exec:*)",
+      "Bash(docker ps:*)",
+      "Bash(pnpm:*)",
+      "Bash(echo Dev code: $CODE:*)",
+      "Bash(bash:*)",
+      "Bash(cargo:*)",
+      "Bash(python3:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npx vite:*)"
+    ]
+  }
+}

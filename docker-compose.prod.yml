@@ -1,0 +1,89 @@
+# Production Docker Compose for Task OS
+# Usage: docker compose -f docker-compose.prod.yml up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_USER: postgres
+      POSTGRES_DB: task_os
+    volumes:
+      - task_os_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d task_os"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - task-os-internal
+    # Do not expose to host in production
+    # expose:
+    #   - "5432"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-changeme123}@postgres:5432/task_os
+      PORT: 8787
+      CORS_ORIGIN: https://task.aipr.online,http://task.aipr.online,tauri://localhost,https://tauri.localhost
+      LOG_PRETTY: "0"
+      # Uncomment and configure for push notifications
+      # TASK_OS_PUSH_PROVIDER: fcm
+      # FCM_PROJECT_ID: your-project-id
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - task-os-internal
+      - task-os-web
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://0.0.0.0:8787/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    networks:
+      - task-os-web
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:80"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api
+      - web
+    networks:
+      - task-os-web
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:80"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  task_os_pg:
+
+networks:
+  task-os-internal:
+    internal: true
+  task-os-web:

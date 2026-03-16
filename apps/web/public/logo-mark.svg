@@ -1,0 +1,32 @@
+<svg width="160" height="160" viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <g stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28 84L60 116L122 54" />
+    <path d="M22 104L60 142L128 74" />
+    <path d="M60 116V92L44 76" />
+    <path d="M60 92L76 76" />
+    <path d="M60 92V66L46 52" />
+    <path d="M60 66L74 52" />
+    <path d="M60 66V40" />
+    <path d="M60 40H40" />
+    <path d="M60 40H82" />
+    <path d="M92 96H116" />
+    <path d="M98 116H124" />
+    <path d="M84 128L96 140" />
+    <path d="M76 34L88 22" />
+    <path d="M30 66H18" />
+  </g>
+  <g fill="currentColor">
+    <circle cx="40" cy="40" r="6" />
+    <circle cx="82" cy="40" r="6" />
+    <circle cx="116" cy="96" r="6" />
+    <circle cx="124" cy="116" r="6" />
+    <circle cx="96" cy="140" r="6" />
+    <circle cx="88" cy="22" r="6" />
+    <circle cx="18" cy="66" r="6" />
+    <circle cx="30" cy="66" r="6" />
+    <circle cx="46" cy="52" r="6" />
+    <circle cx="74" cy="52" r="6" />
+    <circle cx="44" cy="76" r="6" />
+    <circle cx="76" cy="76" r="6" />
+  </g>
+</svg>
