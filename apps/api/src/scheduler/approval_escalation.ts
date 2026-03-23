@@ -95,14 +95,14 @@ export async function tickApprovalEscalation(opts: {
     if (escalateAfterMinutes && !approval.escalatedAt) {
       const escalateAt = addMinutes(createdAt, escalateAfterMinutes);
       if (escalateAt <= now) {
-        // Find managers/bosses to escalate to
+        // Find bosses to escalate to
         const admins = await db
           .select({ userId: workspaceMembers.userId })
           .from(workspaceMembers)
           .where(
             and(
               eq(workspaceMembers.workspaceId, workspaceId),
-              sql`${workspaceMembers.role} IN ('manager', 'boss')`
+              sql`${workspaceMembers.role} IN ('boss')`
             )
           );
 

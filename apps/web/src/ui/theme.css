@@ -1,0 +1,147 @@
+:root,
+:root[data-theme='wabi'] {
+  --theme-name: 'wabi';
+  --color-bg-app: #f6f4ef;
+  --color-bg-panel: #efebe4;
+  --color-bg-elevated: #fffdf9;
+  --color-border-subtle: #ded7cb;
+  --color-border-strong: #c7bcac;
+  --color-text-primary: #1f2c35;
+  --color-text-secondary: #3f4b55;
+  --color-text-muted: #697480;
+  --color-text-ghost: #9aa3ac;
+  --color-accent: #6c8396;
+  --color-accent-strong: #556f84;
+  --color-success: #6f8778;
+  --color-danger: #a56b6b;
+  --color-hover: rgba(108, 131, 150, 0.1);
+  --shadow-sm: 0 8px 18px rgba(33, 42, 49, 0.04);
+  --shadow-md: 0 18px 42px rgba(33, 42, 49, 0.07);
+  --shadow-lg: 0 32px 72px rgba(33, 42, 49, 0.1);
+}
+
+:root[data-theme='ink'] {
+  --theme-name: 'ink';
+  --color-bg-app: #11161b;
+  --color-bg-panel: #171e24;
+  --color-bg-elevated: #1d252d;
+  --color-border-subtle: rgba(214, 223, 230, 0.12);
+  --color-border-strong: rgba(116, 143, 164, 0.34);
+  --color-text-primary: rgba(244, 247, 249, 0.96);
+  --color-text-secondary: rgba(221, 228, 233, 0.82);
+  --color-text-muted: rgba(182, 191, 198, 0.62);
+  --color-text-ghost: rgba(151, 161, 170, 0.42);
+  --color-accent: #8ca7bb;
+  --color-accent-strong: #a9bfd0;
+  --color-success: #7eb49b;
+  --color-danger: #d28f8f;
+  --color-hover: rgba(140, 167, 187, 0.13);
+  --shadow-sm: 0 8px 20px rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 18px 40px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 32px 72px rgba(0, 0, 0, 0.38);
+}
+
+:root[data-theme='paper'] {
+  --theme-name: 'paper';
+  --color-bg-app: #fbfaf6;
+  --color-bg-panel: #f3efe8;
+  --color-bg-elevated: #ffffff;
+  --color-border-subtle: #e1dad0;
+  --color-border-strong: #cbc2b5;
+  --color-text-primary: #20303a;
+  --color-text-secondary: #45525d;
+  --color-text-muted: #737f8a;
+  --color-text-ghost: #a5afb8;
+  --color-accent: #688196;
+  --color-accent-strong: #506b80;
+  --color-success: #708979;
+  --color-danger: #b07070;
+  --color-hover: rgba(104, 129, 150, 0.1);
+  --shadow-sm: 0 8px 18px rgba(32, 28, 22, 0.04);
+  --shadow-md: 0 18px 36px rgba(32, 28, 22, 0.06);
+  --shadow-lg: 0 30px 64px rgba(32, 28, 22, 0.09);
+}
+
+:root[data-theme='shield'] {
+  --theme-name: 'shield';
+  --color-bg-app: #fff3d8;
+  --color-bg-panel: #f3dfb0;
+  --color-bg-elevated: #fff8ea;
+  --color-border-subtle: #d5b56d;
+  --color-border-strong: #6c3718;
+  --color-text-primary: #1f130d;
+  --color-text-secondary: #3d2214;
+  --color-text-muted: #70472d;
+  --color-text-ghost: #b18757;
+  --color-accent: #de2d16;
+  --color-accent-strong: #b5160f;
+  --color-success: #457a31;
+  --color-danger: #d0351d;
+  --color-hover: rgba(222, 45, 22, 0.12);
+  --shadow-sm: 0 10px 22px rgba(85, 38, 12, 0.08);
+  --shadow-md: 0 18px 42px rgba(85, 38, 12, 0.13);
+  --shadow-lg: 0 36px 88px rgba(85, 38, 12, 0.18);
+  --font-serif: 'Avenir Next', 'PingFang SC', 'Segoe UI', sans-serif;
+  --font-sans: 'Avenir Next', 'PingFang SC', 'Segoe UI', sans-serif;
+  --layout-gap: 16px;
+  --layout-sidebar-width: 256px;
+  --radius-sm: 10px;
+  --radius-md: 20px;
+  --radius-lg: 28px;
+}
+
+:root {
+  --font-serif: 'Avenir Next', 'SF Pro Display', 'PingFang SC', 'Segoe UI', sans-serif;
+  --font-sans: 'Avenir Next', 'SF Pro Text', 'PingFang SC', 'Segoe UI', sans-serif;
+  --font-mono: 'SF Mono', 'IBM Plex Mono', Monaco, monospace;
+
+  --layout-topbar-height: 64px;
+  --layout-rail-width: 72px;
+  --layout-sidebar-width: 248px;
+  --layout-inspector-width: 392px;
+  --layout-gap: 14px;
+  --layout-page-padding-x: 28px;
+  --layout-page-padding-y: 24px;
+  --layout-shell-padding-right: 20px;
+
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-xxl: 64px;
+
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+
+  --control-height-sm: 34px;
+  --control-height: 42px;
+  --control-height-lg: 48px;
+  --row-height: 54px;
+  --sidebar-item-height: 42px;
+
+  --washi: var(--color-bg-app);
+  --washi-aged: var(--color-bg-panel);
+  --washi-dark: var(--color-border-subtle);
+  --ink-full: var(--color-text-primary);
+  --ink-deep: var(--color-text-secondary);
+  --ink-medium: var(--color-text-muted);
+  --ink-faded: var(--color-text-muted);
+  --ink-ghost: var(--color-text-ghost);
+  --kochiku: var(--color-accent);
+  --sekki: var(--color-accent-strong);
+  --sumi-blue: var(--color-accent);
+  --kareha: var(--color-border-strong);
+  --stone: var(--color-danger);
+  --done: var(--color-text-ghost);
+  --urgent: var(--color-accent-strong);
+  --hover: var(--color-hover);
+  --accent: var(--color-accent-strong);
+  --danger: var(--color-danger);
+  --text: var(--color-text-primary);
+  --stroke: var(--color-border-subtle);
+  --panel: var(--color-bg-panel);
+  --panel2: var(--color-bg-elevated);
+}

@@ -1,7 +1,160 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 
-export function Inspector({ selected, lists, onTaskUpdated }: { selected: any; lists: any[]; onTaskUpdated?: (task: any) => void }) {
+function memberPrimaryName(member: any) {
+  return member?.displayName?.trim() || member?.user?.displayName || member?.user?.email || '未命名成员';
+}
+
+function userPrimaryName(user: any, members: any[]) {
+  const matchedMember = members.find((member) => member?.user?.id === user?.id);
+  return matchedMember ? memberPrimaryName(matchedMember) : user?.displayName || user?.email || user?.id || '未命名成员';
+}
+
+function formatAuditEventTitle(eventType: string) {
+  switch (eventType) {
+    case 'task.created':
+    case 'task.create':
+      return '创建任务';
+    case 'task.updated':
+    case 'task.update':
+      return '更新任务';
+    case 'task.deleted':
+    case 'task.soft_delete':
+      return '删除任务';
+    case 'task.restored':
+    case 'task.restore':
+      return '恢复任务';
+    case 'task.assigned':
+    case 'task.assign':
+      return '更新指派';
+    case 'task.watcher.added':
+    case 'task.watcher.add':
+      return '添加关注人';
+    case 'task.watcher.removed':
+    case 'task.watcher.remove':
+      return '移除关注人';
+    case 'task.comment.added':
+    case 'task.comment.add':
+      return '添加评论';
+    case 'task.comment.removed':
+    case 'task.comment.remove':
+      return '删除评论';
+    case 'task.dependency.added':
+    case 'task.dependency.add':
+      return '添加依赖';
+    case 'task.dependency.removed':
+    case 'task.dependency.remove':
+      return '移除依赖';
+    case 'task.link.added':
+      return '添加链接';
+    case 'task.link.removed':
+      return '移除链接';
+    case 'task.attachment.added':
+      return '添加附件';
+    case 'task.attachment.removed':
+      return '移除附件';
+    default:
+      return '任务更新';
+  }
+}
+
+function formatAuditEventSummary(event: any, members: any[]) {
+  const actorMember = members.find((member) => member?.user?.id === event?.actorId);
+  const actorName =
+    event?.actorType === 'human'
+      ? actorMember
+        ? memberPrimaryName(actorMember)
+        : '成员'
+      : event?.actorType === 'agent'
+        ? '系统助手'
+        : event?.actorType === 'system'
+          ? '系统'
+          : '外部集成';
+
+  return `${actorName} · ${new Date(event.createdAt).toLocaleString()}`;
+}
+
+function renderTaskBody(text: string) {
+  return text.split(/\r?\n/).map((line, idx) => {
+    const noticeMatch = line.match(/注意(?:事项)?[:：]?/i);
+    if (noticeMatch) {
+      const rawIndex = line.search(/注意(?:事项)?[:：]?/i);
+      const safeIndex = rawIndex >= 0 ? rawIndex : 0;
+      const before = line.slice(0, safeIndex);
+      const notice = line.slice(safeIndex);
+      return (
+        <div key={`${idx}-${line}`}>
+          {before ? <span>{before}</span> : null}
+          <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{notice || '\u00A0'}</span>
+        </div>
+      );
+    }
+    return (
+      <div
+        key={`${idx}-${line}`}
+        style={{
+          color: undefined,
+          fontWeight: undefined
+        }}
+      >
+        {line || '\u00A0'}
+      </div>
+    );
+  });
+}
+
+function toZhCollabMessage(error: any, fallback = '操作失败') {
+  const code = String(error?.error?.code ?? '').toUpperCase();
+  const raw = String(error?.error?.message ?? error?.message ?? '').trim();
+  const lower = raw.toLowerCase();
+
+  if (code === 'FORBIDDEN' || lower.includes('no write access to list')) {
+    return '当前区块没有相应权限，无法执行此操作';
+  }
+  if (code === 'UNAUTHORIZED' || lower.includes('unauthorized')) {
+    return '登录已失效，请重新登录后再试';
+  }
+  if (code === 'BAD_REQUEST') {
+    return '请求参数无效';
+  }
+  if (raw) return raw;
+  return fallback;
+}
+
+function personInitial(name: string) {
+  return Array.from(String(name || '?').trim())[0] || '?';
+}
+
+function commentAuthorLabel(comment: any, members: any[]) {
+  if (comment?.authorActorType === 'human') {
+    const matchedMember = members.find((member) => member?.user?.id === comment?.authorActorId);
+    return matchedMember ? memberPrimaryName(matchedMember) : `成员 ${String(comment?.authorActorId ?? '').slice(0, 8)}`;
+  }
+  if (comment?.authorActorType === 'agent') return 'AI 助手';
+  if (comment?.authorActorType === 'system') return '系统';
+  return `${comment?.authorActorType ?? 'actor'}:${String(comment?.authorActorId ?? '').slice(0, 8)}`;
+}
+
+function compactUrlLabel(rawUrl: string) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return '-';
+  try {
+    const normalized = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+    const url = new URL(normalized);
+    return `${url.host}${url.pathname === '/' ? '' : url.pathname}`;
+  } catch {
+    return text;
+  }
+}
+
+function normalizeExternalUrl(rawUrl: string) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  return `https://${text}`;
+}
+
+export function Inspector({ selected, lists, onTaskUpdated, currentUserId }: { selected: any; lists: any[]; onTaskUpdated?: (task: any) => void; currentUserId?: string | null }) {
   if (!selected) {
     return <div className="inspEmpty" />;
   }
@@ -33,7 +186,7 @@ export function Inspector({ selected, lists, onTaskUpdated }: { selected: any; l
 }
 
   if (isTask(selected)) {
-    return <TaskInspector task={selected} lists={lists} onTaskUpdated={onTaskUpdated} />;
+    return <TaskInspector task={selected} lists={lists} onTaskUpdated={onTaskUpdated} currentUserId={currentUserId} />;
   }
 
   if (isInstance(selected)) {
@@ -188,7 +341,7 @@ function InstanceInspector(props: { instance: any }) {
   );
 }
 
-function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: any) => void }) {
+function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: any) => void; currentUserId?: string | null }) {
   const [audit, setAudit] = useState<any[]>([]);
   const [links, setLinks] = useState<any[]>([]);
   const [attachments, setAttachments] = useState<any[]>([]);
@@ -218,6 +371,24 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
   const [showBlocksDropdown, setShowBlocksDropdown] = useState(false);
   const [showListDropdown, setShowListDropdown] = useState(false);
   const [listMsg, setListMsg] = useState<string>('');
+  const currentAssigneeMember = members.find((member) => member?.user?.id === props.task.assigneeUserId);
+  const creatorUserId = String(props.task.createdBy ?? props.task.created_by ?? '');
+  const canEditTaskDetails = Boolean(props.currentUserId && creatorUserId && String(props.currentUserId) === creatorUserId);
+  const [isEditingDetails, setIsEditingDetails] = useState(false);
+  const [detailDraft, setDetailDraft] = useState({
+    title: String(props.task.title ?? ''),
+    description: String(props.task.description ?? '')
+  });
+  const [detailMsg, setDetailMsg] = useState<string>('');
+
+  useEffect(() => {
+    setDetailDraft({
+      title: String(props.task.title ?? ''),
+      description: String(props.task.description ?? '')
+    });
+    setIsEditingDetails(false);
+    setDetailMsg('');
+  }, [props.task.id, props.task.title, props.task.description]);
 
   useEffect(() => {
     api
@@ -366,13 +537,12 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
   async function addLink() {
     const url = window.prompt('链接 URL');
     if (!url) return;
-    const title = window.prompt('链接标题（可选）') ?? '';
 
     const idem = `ui_${Date.now()}_${Math.random().toString(16).slice(2)}`;
     try {
       const { changeset } = await api.propose({
         idempotency_key: idem,
-        operations: [{ type: 'task.link.add', taskId: props.task.id, link: { url, title: title.trim() ? title.trim() : undefined } }]
+        operations: [{ type: 'task.link.add', taskId: props.task.id, link: { url } }]
       });
       if (changeset.policyDecision === 'ALLOW') {
         await api.apply(changeset.id);
@@ -414,15 +584,6 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
   async function addAttachment() {
     const url = window.prompt('附件 URL');
     if (!url) return;
-    const title = window.prompt('附件标题（可选）') ?? '';
-    const contentType = window.prompt('Content-Type（可选，例如 image/png）') ?? '';
-    const bytesRaw = window.prompt('大小 bytes（可选）') ?? '';
-
-    const bytes = bytesRaw.trim() ? Number(bytesRaw.trim()) : null;
-    if (bytesRaw.trim() && (!Number.isFinite(bytes) || bytes! < 0)) {
-      setAttachmentMsg('bytes 非法');
-      return;
-    }
 
     const idem = `ui_${Date.now()}_${Math.random().toString(16).slice(2)}`;
     try {
@@ -432,12 +593,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
           {
             type: 'task.attachment.add',
             taskId: props.task.id,
-            attachment: {
-              url,
-              title: title.trim() ? title.trim() : undefined,
-              contentType: contentType.trim() ? contentType.trim() : undefined,
-              bytes: typeof bytes === 'number' ? bytes : undefined
-            }
+            attachment: { url }
           }
         ]
       });
@@ -505,7 +661,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
       }
       await refreshCollab().catch(() => {});
     } catch (e: any) {
-      setCollabMsg(e?.error?.message ?? '发生错误');
+      setCollabMsg(toZhCollabMessage(e, '指派失败'));
     }
   }
 
@@ -526,7 +682,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
       }
       await refreshCollab().catch(() => {});
     } catch (e: any) {
-      setCollabMsg(e?.error?.message ?? '发生错误');
+      setCollabMsg(toZhCollabMessage(e, '指派失败'));
     }
   }
 
@@ -547,7 +703,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
       }
       await refreshCollab().catch(() => {});
     } catch (e: any) {
-      setCollabMsg(e?.error?.message ?? '发生错误');
+      setCollabMsg(toZhCollabMessage(e, '添加关注失败'));
     }
   }
 
@@ -568,7 +724,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
       }
       await refreshCollab().catch(() => {});
     } catch (e: any) {
-      setCollabMsg(e?.error?.message ?? '发生错误');
+      setCollabMsg(toZhCollabMessage(e, '移除关注失败'));
     }
   }
 
@@ -727,12 +883,130 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
     }
   }
 
+  async function saveTaskDetails() {
+    const nextTitle = detailDraft.title.trim();
+    const nextDescription = detailDraft.description.trim();
+    if (!nextTitle) {
+      setDetailMsg('标题不能为空');
+      return;
+    }
+
+    const idem = `ui_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    try {
+      const { changeset } = await api.propose({
+        idempotency_key: idem,
+        operations: [
+          {
+            type: 'task.update',
+            taskId: props.task.id,
+            expectedVersion: props.task.version,
+            patch: {
+              title: nextTitle,
+              description: nextDescription
+            }
+          }
+        ]
+      });
+      if (changeset.policyDecision === 'ALLOW') {
+        await api.apply(changeset.id);
+        setDetailMsg('已保存');
+        const refreshed = await api.task(props.task.id);
+        if (refreshed?.task && props.onTaskUpdated) {
+          props.onTaskUpdated(refreshed.task);
+        }
+        setIsEditingDetails(false);
+      } else if (changeset.policyDecision === 'REQUIRE_APPROVAL') {
+        setDetailMsg('需要审批');
+      } else {
+        setDetailMsg('被拒绝');
+      }
+    } catch (e: any) {
+      setDetailMsg(e?.error?.message ?? '发生错误');
+    }
+  }
+
   return (
     <div className="insp">
       <div className="inspHeader">任务</div>
 
       <div className="block">
-        <div className="h2">{props.task.title}</div>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+          <div className="h2" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.5, flex: 1, minWidth: 0 }}>
+            {isEditingDetails
+              ? '编辑任务详情'
+              : renderTaskBody(
+                  typeof props.task.description === 'string' && props.task.description.trim()
+                    ? props.task.description.trim()
+                    : props.task.title
+                )}
+          </div>
+          {canEditTaskDetails ? (
+            <button
+              onClick={() => {
+                setIsEditingDetails((v) => !v);
+                setDetailMsg('');
+              }}
+              style={{ whiteSpace: 'nowrap' }}
+            >
+              {isEditingDetails ? '取消编辑' : '编辑详情'}
+            </button>
+          ) : null}
+        </div>
+
+        {canEditTaskDetails && isEditingDetails ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '14px' }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <span className="muted small">标题</span>
+              <input
+                value={detailDraft.title}
+                onChange={(e) => setDetailDraft((prev) => ({ ...prev, title: e.target.value }))}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  border: '1px solid var(--washi-dark)',
+                  borderRadius: '10px',
+                  background: 'rgba(255,255,255,0.72)'
+                }}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <span className="muted small">详情描述</span>
+              <textarea
+                value={detailDraft.description}
+                onChange={(e) => setDetailDraft((prev) => ({ ...prev, description: e.target.value }))}
+                rows={8}
+                style={{
+                  width: '100%',
+                  minHeight: '180px',
+                  padding: '10px 12px',
+                  border: '1px solid var(--washi-dark)',
+                  borderRadius: '10px',
+                  background: 'rgba(255,255,255,0.72)',
+                  resize: 'vertical',
+                  lineHeight: 1.5,
+                  whiteSpace: 'pre-wrap'
+                }}
+              />
+            </label>
+            <div className="composer" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <button onClick={() => saveTaskDetails().catch(() => {})}>保存</button>
+              <button
+                onClick={() => {
+                  setDetailDraft({
+                    title: String(props.task.title ?? ''),
+                    description: String(props.task.description ?? '')
+                  });
+                  setIsEditingDetails(false);
+                  setDetailMsg('');
+                }}
+              >
+                放弃
+              </button>
+              <div className="muted small">{detailMsg}</div>
+            </div>
+          </div>
+        ) : null}
+
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '13px', color: 'var(--ink-faded)' }}>
           <span>状态: {props.task.status}</span>
           <span>版本: v{props.task.version}</span>
@@ -871,11 +1145,11 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
                       assignTo(m.user?.id).catch(() => {});
                       setShowAssigneeDropdown(false);
                     }}
-                  >
-                    <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--kochiku)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: 'white' }}>
-                      {(m.user?.displayName || m.user?.email || '?')[0]}
-                    </div>
-                    <span>{m.user?.displayName || m.user?.email || m.user?.id}</span>
+                    >
+                      <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--kochiku)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: 'white' }}>
+                      {(memberPrimaryName(m) || '?')[0]}
+                      </div>
+                    <span>{memberPrimaryName(m)}</span>
                   </div>
                 ))}
                 {/* AI Agents */}
@@ -944,9 +1218,9 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
                         }}
                       >
                         <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--kochiku)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: 'white' }}>
-                          {(w.user?.displayName || w.user?.email || '?')[0]}
+                          {(userPrimaryName(w.user, members) || '?')[0]}
                         </div>
-                        <span>{w.user?.displayName || w.user?.email || w.user?.id}</span>
+                        <span>{userPrimaryName(w.user, members)}</span>
                         <span style={{ marginLeft: 'auto', fontSize: '11px' }}>✓</span>
                       </div>
                     ))}
@@ -972,11 +1246,11 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
                         addWatcher(m.user?.id).catch(() => {});
                         setShowWatcherDropdown(false);
                       }}
-                    >
-                      <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--kochiku)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: 'white' }}>
-                        {(m.user?.displayName || m.user?.email || '?')[0]}
-                      </div>
-                      <span>{m.user?.displayName || m.user?.email || m.user?.id}</span>
+                      >
+                        <div style={{ width: '24px', height: '24px', borderRadius: '50%', background: 'var(--kochiku)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: 'white' }}>
+                        {(memberPrimaryName(m) || '?')[0]}
+                        </div>
+                      <span>{memberPrimaryName(m)}</span>
                     </div>
                   ))}
                 {members.filter((m: any) => !watchers.some((w: any) => w.user?.id === m.user?.id)).length === 0 && (
@@ -987,21 +1261,40 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
           </div>
           <div className="muted small">{collabMsg}</div>
         </div>
-        {props.task.assigneeUserId && (
-          <div className="muted small">当前指派: {props.task.assigneeUserId.slice(0, 8)}...</div>
-        )}
-        <div className="table">
-          {watchers.map((w) => (
-            <div key={w.user?.id ?? w.userId ?? Math.random()} className="row agentRow">
-              <div className="title">{w.user?.displayName ?? w.user?.email ?? w.user?.id ?? '-'}</div>
-              <div className="meta">{w.user?.email ?? ''}</div>
-              <button className="danger" onClick={() => removeWatcher(w.user?.id ?? w.userId).catch(() => {})}>
-                移除
-              </button>
-              <div />
+        {props.task.assigneeUserId && currentAssigneeMember ? (
+          <div className="collabSection">
+            <div className="muted small">当前指派</div>
+            <div className="peopleChips">
+              <div className="personChip personChipStatic">
+                <div className="personAvatar">{personInitial(memberPrimaryName(currentAssigneeMember))}</div>
+                <div className="personBody">
+                  <div className="personName">{memberPrimaryName(currentAssigneeMember)}</div>
+                  <div className="personMeta">{currentAssigneeMember.user?.email ?? '已指派成员'}</div>
+                </div>
+              </div>
             </div>
-          ))}
-          {watchers.length === 0 ? <div className="empty">暂无关注者</div> : null}
+          </div>
+        ) : null}
+        <div className="collabSection">
+          <div className="muted small">关注人</div>
+          <div className="peopleChips">
+            {watchers.map((w) => {
+              const name = userPrimaryName(w.user, members);
+              return (
+                <div key={w.user?.id ?? w.userId ?? Math.random()} className="personChip">
+                  <div className="personAvatar">{personInitial(name)}</div>
+                  <div className="personBody">
+                    <div className="personName">{name}</div>
+                    <div className="personMeta">{w.user?.email ?? '已关注成员'}</div>
+                  </div>
+                  <button className="personRemove" onClick={() => removeWatcher(w.user?.id ?? w.userId).catch(() => {})}>
+                    移除
+                  </button>
+                </div>
+              );
+            })}
+            {watchers.length === 0 ? <div className="empty">暂无关注者</div> : null}
+          </div>
         </div>
       </div>
 
@@ -1011,19 +1304,25 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
           <button onClick={() => addComment().catch(() => {})}>添加评论</button>
           <div className="muted small">{commentMsg}</div>
         </div>
-        <div className="table">
-          {comments.map((c) => (
-            <div key={c.id} className="row agentRow">
-              <div className="title">{String(c.body ?? '').slice(0, 120) || '-'}</div>
-              <div className="meta">
-                {c.authorActorType}:{String(c.authorActorId ?? '').slice(0, 8)}
+        <div className="commentCards">
+          {comments.map((c) => {
+            const authorLabel = commentAuthorLabel(c, members);
+            return (
+              <div key={c.id} className="commentCard">
+                <div className="commentCardTop">
+                  <div className="personAvatar">{personInitial(authorLabel)}</div>
+                  <div className="personBody">
+                    <div className="personName">{authorLabel}</div>
+                    <div className="personMeta">{new Date(c.createdAt).toLocaleString()}</div>
+                  </div>
+                  <button className="personRemove" onClick={() => removeComment(c.id).catch(() => {})}>
+                    删除
+                  </button>
+                </div>
+                <div className="commentBody">{String(c.body ?? '').trim() || '-'}</div>
               </div>
-              <button className="danger" onClick={() => removeComment(c.id).catch(() => {})}>
-                删除
-              </button>
-              <div />
-            </div>
-          ))}
+            );
+          })}
           {comments.length === 0 ? <div className="empty">暂无评论</div> : null}
         </div>
       </div>
@@ -1072,7 +1371,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
                       }}
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</div>
+                        <div style={{ fontSize: '13px', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', overflowWrap: 'anywhere', wordBreak: 'break-word', lineHeight: 1.45 }}>{t.title}</div>
                         <div style={{ fontSize: '11px', color: 'var(--ink-faded)' }}>{t.status}</div>
                       </div>
                     </div>
@@ -1125,7 +1424,7 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
                       }}
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</div>
+                        <div style={{ fontSize: '13px', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', overflowWrap: 'anywhere', wordBreak: 'break-word', lineHeight: 1.45 }}>{t.title}</div>
                         <div style={{ fontSize: '11px', color: 'var(--ink-faded)' }}>{t.status}</div>
                       </div>
                     </div>
@@ -1165,15 +1464,24 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
 
       <div className="block">
         <div className="h2">活动</div>
-        <div className="table">
+        <div className="block" style={{ gap: '8px' }}>
           {audit.map((e) => (
-            <div key={e.id} className="row upcomingRow">
-              <div className="title">{e.eventType}</div>
-              <div className="meta">{new Date(e.createdAt).toLocaleString()}</div>
-              <div className="meta">
-                {e.actorType}:{String(e.actorId).slice(0, 8)}
+            <div
+              key={e.id}
+              style={{
+                border: '1px solid var(--washi-dark)',
+                borderRadius: '14px',
+                padding: '12px 14px',
+                background: 'rgba(255, 255, 255, 0.42)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px'
+              }}
+            >
+              <div style={{ fontSize: '14px', fontWeight: 600, lineHeight: 1.5 }}>{formatAuditEventTitle(e.eventType)}</div>
+              <div style={{ fontSize: '12px', color: 'var(--ink-faded)', lineHeight: 1.5 }}>
+                {formatAuditEventSummary(e, members)}
               </div>
-              <div className="meta">{e.changesetId ? String(e.changesetId).slice(0, 8) : '-'}</div>
             </div>
           ))}
           {audit.length === 0 ? <div className="empty">暂无活动记录</div> : null}
@@ -1221,15 +1529,22 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
           <button onClick={() => addLink().catch(() => {})}>添加链接</button>
           <div className="muted small">{linkMsg}</div>
         </div>
-        <div className="table">
+        <div className="commentCards">
           {links.map((l) => (
-            <div key={l.id} className="row agentRow">
-              <div className="title">{l.title || l.url}</div>
-              <div className="meta">{String(l.url).slice(0, 50)}</div>
-              <button className="danger" onClick={() => removeLink(l.id).catch(() => {})}>
-                移除
-              </button>
-              <div />
+            <div key={l.id} className="commentCard">
+              <div className="commentCardTop">
+                <div className="personAvatar">链</div>
+                <div className="personBody">
+                  <div className="personName">{l.title || compactUrlLabel(l.url)}</div>
+                  <div className="personMeta">{compactUrlLabel(l.url)}</div>
+                </div>
+                <button className="personAction" onClick={() => window.open(normalizeExternalUrl(String(l.url ?? '')), '_blank', 'noopener,noreferrer')}>
+                  打开
+                </button>
+                <button className="personRemove" onClick={() => removeLink(l.id).catch(() => {})}>
+                  移除
+                </button>
+              </div>
             </div>
           ))}
           {links.length === 0 ? <div className="empty">暂无链接</div> : null}
@@ -1242,35 +1557,36 @@ function TaskInspector(props: { task: any; lists: any[]; onTaskUpdated?: (task: 
           <button onClick={() => addAttachment().catch(() => {})}>添加附件</button>
           <div className="muted small">{attachmentMsg}</div>
         </div>
-        <div className="table">
+        <div className="commentCards">
           {attachments.map((a) => (
-            <div key={a.id} className="row agentRow">
-              <div className="title">{a.title || a.url}</div>
-              <div className="meta">
-                {String(a.url).slice(0, 40)}
-                {a.contentType ? ` ${a.contentType}` : ''}
-                {typeof a.bytes === 'number' ? ` ${a.bytes}b` : ''}
-              </div>
-              <button
-                onClick={async () => {
-                  try {
-                    if (String(a.url ?? '').startsWith('s3://')) {
-                      const out = await api.taskAttachmentDownloadUrl(a.id);
-                      window.open(out.url, '_blank');
-                    } else {
-                      window.open(String(a.url ?? ''), '_blank');
+            <div key={a.id} className="commentCard">
+              <div className="commentCardTop">
+                <div className="personAvatar">附</div>
+                <div className="personBody">
+                  <div className="personName">{a.title || compactUrlLabel(a.url)}</div>
+                  <div className="personMeta">{compactUrlLabel(a.url)}</div>
+                </div>
+                <button
+                  className="personAction"
+                  onClick={async () => {
+                    try {
+                      if (String(a.url ?? '').startsWith('s3://')) {
+                        const out = await api.taskAttachmentDownloadUrl(a.id);
+                        window.open(out.url, '_blank', 'noopener,noreferrer');
+                      } else {
+                        window.open(normalizeExternalUrl(String(a.url ?? '')), '_blank', 'noopener,noreferrer');
+                      }
+                    } catch {
+                      // ignore
                     }
-                  } catch {
-                    // ignore
-                  }
-                }}
-              >
-                打开
-              </button>
-              <button className="danger" onClick={() => removeAttachment(a.id).catch(() => {})}>
-                移除
-              </button>
-              <div />
+                  }}
+                >
+                  打开
+                </button>
+                <button className="personRemove" onClick={() => removeAttachment(a.id).catch(() => {})}>
+                  移除
+                </button>
+              </div>
             </div>
           ))}
           {attachments.length === 0 ? <div className="empty">暂无附件</div> : null}

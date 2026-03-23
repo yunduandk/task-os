@@ -83,7 +83,7 @@ button.danger:hover { border-color: rgba(255, 107, 107, 0.55); }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 88px 240px 1fr 420px;
+  grid-template-columns: 88px 280px 1fr 420px;
 }
 
 .rail {
@@ -650,9 +650,11 @@ button.danger:hover { border-color: rgba(255, 107, 107, 0.55); }
   background: rgba(255, 255, 255, 0.04);
   font-size: 12px;
   color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   cursor: pointer;
 }
 .calChip:hover { border-color: rgba(78, 229, 154, 0.30); }
@@ -739,10 +741,13 @@ button.danger:hover { border-color: rgba(255, 107, 107, 0.55); }
 .calItemTitle {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-size: 13px;
+  line-height: 1.45;
 }
 
 .calItemTime { font-size: 12px; color: var(--muted); flex: 0 0 auto; }

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../../api/client';
 import { localfirst } from '../../localfirst/localfirst';
 import type { Toast } from '../../hooks/useToasts';
+import { isStandaloneFocusBlock, taskDisplayTitle, timeBlockDisplayTitle } from '../taskBrief';
 
 export function DayTimeline(props: {
   dayStart: Date;
@@ -259,7 +260,7 @@ export function DayTimeline(props: {
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
             >
-              <div className="timelineBlockTitle">{b.title || '（时间块）'}</div>
+              <div className="timelineBlockTitle">{timeBlockDisplayTitle(b)}</div>
               <div className="timelineBlockMeta">
                 {new Date(b.startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}-
                 {new Date(b.endAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -409,26 +410,16 @@ export function CalendarPage(props: {
     return trimmed.length > 0 ? trimmed : null;
   }
 
-  function isOwnedOrAssignedToMe(taskLike: any): boolean {
-    const me = props.currentUserId;
-    if (!me) return true;
+  function isHiddenCalendarTask(taskLike: any): boolean {
+    if (!taskLike) return true;
+    if (taskLike.deletedAt) return true;
+    const status = String(taskLike.status ?? '').toLowerCase();
+    return status === 'draft' || status === 'done' || status === 'canceled' || status === 'skipped';
+  }
 
-    const assigneeId = readUserId(taskLike?.assigneeUserId ?? taskLike?.assignee_user_id);
-    if (assigneeId === me || assigneeId === 'me') return true;
-
-    // Compatibility: support multiple possible creator field names across payload variants.
-    const creatorId = readUserId(
-      taskLike?.createdByUserId ??
-      taskLike?.createdBy ??
-      taskLike?.created_by ??
-      taskLike?.creatorUserId ??
-      taskLike?.creatorId ??
-      taskLike?.authorUserId ??
-      taskLike?.ownerUserId ??
-      taskLike?.userId
-    );
-    if (creatorId) return creatorId === me;
-    // Some API payloads do not carry creator fields; keep visible to avoid false negatives.
+  function isOwnedOrAssignedToMe(_taskLike: any): boolean {
+    // Keep calendar consistent with list views: show workspace-visible tasks instead of
+    // silently filtering to "mine" only.
     return true;
   }
 
@@ -515,6 +506,7 @@ export function CalendarPage(props: {
       await localfirst.open();
       const allTasks = await localfirst.entitiesByType('task');
       const allBlocks = await localfirst.entitiesByType('time_block');
+      const taskMap = new Map((allTasks ?? []).filter((t: any) => t?.id).map((t: any) => [t.id, t]));
 
       const startMs = rangeStart.getTime();
       const endMs = rangeEnd.getTime();
@@ -523,8 +515,7 @@ export function CalendarPage(props: {
 
       for (const x of allTasks ?? []) {
         if (!x?.dueAt) continue;
-        if (x.deletedAt) continue;
-        if (x.status === 'draft') continue;
+        if (isHiddenCalendarTask(x)) continue;
         if (!isOwnedOrAssignedToMe(x)) continue;
         const ms = new Date(x.dueAt).getTime();
         if (!Number.isFinite(ms) || ms < startMs || ms > endMs) continue;
@@ -533,7 +524,12 @@ export function CalendarPage(props: {
         map.get(key)!.tasks.push(x);
       }
 
-      for (const b of allBlocks ?? []) {
+      for (const rawBlock of allBlocks ?? []) {
+        const b = (rawBlock?.taskId || rawBlock?.task_id)
+          ? { ...rawBlock, task: taskMap.get(rawBlock.taskId ?? rawBlock.task_id) ?? null }
+          : rawBlock;
+        if (isStandaloneFocusBlock(b)) continue;
+        if (b?.task && isHiddenCalendarTask(b.task)) continue;
         const start = new Date(b.startAt);
         const end = new Date(b.endAt);
         if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) continue;
@@ -575,6 +571,7 @@ export function CalendarPage(props: {
         include_deleted: false,
         limit: 2000
       });
+      const taskMap = new Map((t.tasks ?? []).filter((x: any) => x?.id).map((x: any) => [x.id, x]));
       const inst = await api.taskInstances({
         from: rangeStart.toISOString(),
         to: rangeEnd.toISOString(),
@@ -586,7 +583,7 @@ export function CalendarPage(props: {
 
       for (const x of t.tasks ?? []) {
         if (!x.dueAt) continue;
-        if (x.status === 'draft') continue;
+        if (isHiddenCalendarTask(x)) continue;
         if (!isOwnedOrAssignedToMe(x)) continue;
         const key = ymdLocal(new Date(x.dueAt));
         if (!map.has(key)) map.set(key, { tasks: [], instances: [], blocks: [] });
@@ -595,14 +592,19 @@ export function CalendarPage(props: {
 
       for (const x of inst.instances ?? []) {
         if (!x.dueAt) continue;
-        if (x.status === 'done' || x.status === 'skipped') continue;
+        if (isHiddenCalendarTask(x)) continue;
         if (!isOwnedOrAssignedToMe(x)) continue;
         const key = ymdLocal(new Date(x.dueAt));
         if (!map.has(key)) map.set(key, { tasks: [], instances: [], blocks: [] });
         map.get(key)!.instances.push(x);
       }
 
-      for (const b of tb.time_blocks ?? []) {
+      for (const rawBlock of tb.time_blocks ?? []) {
+        const b = (rawBlock?.taskId || rawBlock?.task_id)
+          ? { ...rawBlock, task: taskMap.get(rawBlock.taskId ?? rawBlock.task_id) ?? null }
+          : rawBlock;
+        if (isStandaloneFocusBlock(b)) continue;
+        if (b?.task && isHiddenCalendarTask(b.task)) continue;
         // Multi-day friendly: attach to each local day the block touches (end is treated as exclusive).
         const start = new Date(b.startAt);
         const end = new Date(b.endAt);
@@ -884,7 +886,7 @@ export function CalendarPage(props: {
                       title="拖拽到其他日期可移动"
                     >
                       <span className="calItemDot" />
-                      <span className="calItemTitle">{b.title || '（时间块）'}</span>
+                      <span className="calItemTitle">{timeBlockDisplayTitle(b)}</span>
                       <span className="calItemTime">
                         {new Date(b.startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
@@ -904,7 +906,7 @@ export function CalendarPage(props: {
                       title="拖拽可改期"
                     >
                       <span className="calItemDot" />
-                      <span className="calItemTitle">{t.title}</span>
+                      <span className="calItemTitle">{taskDisplayTitle(t)}</span>
                       <span className="calItemTime">
                         {t.dueAt ? new Date(t.dueAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
                       </span>
@@ -981,7 +983,7 @@ export function CalendarPage(props: {
                       e.dataTransfer.setData('application/x-taskos', JSON.stringify(dragPayload('task', t)));
                       e.dataTransfer.effectAllowed = 'move';
                     }} onClick={() => props.onSelect(t)} title="拖拽到列头可改期；拖拽到时间轴可 timebox（创建时间块）">
-                      {t.title}
+                      {taskDisplayTitle(t)}
                     </div>
                   ))}
                   {(bucket.instances ?? []).slice(0, 4).map((x, idx) => (
@@ -1071,7 +1073,7 @@ export function CalendarPage(props: {
                         e.dataTransfer.setData('application/x-taskos', JSON.stringify(dragPayload('task', t)));
                         e.dataTransfer.effectAllowed = 'move';
                       }}>
-                        <div className="title">{t.title}</div>
+                        <div className="title">{taskDisplayTitle(t)}</div>
                         <div className="meta">{t.dueAt ? new Date(t.dueAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}</div>
                         <div />
                         <div />

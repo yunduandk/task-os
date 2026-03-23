@@ -42,7 +42,7 @@ function defaultNotificationSettings(workspaceId: string) {
 function defaultApprovalSettings(workspaceId: string) {
   return {
     workspaceId,
-    approverRoles: ['manager', 'boss'],
+    approverRoles: ['boss'],
     approverUserIds: [],
     allowSelfApprove: false,
     defaultTtlMinutes: null,

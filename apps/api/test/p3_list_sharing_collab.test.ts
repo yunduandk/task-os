@@ -249,6 +249,202 @@ describe('P3 list sharing + collaboration (integration)', () => {
     expect(t.body.task.assigneeUserId).toBe(m2Id);
   });
 
+  it('viewer can create tasks in a restricted list and complete them, but cannot edit details', async () => {
+    const listName = `Viewer Create ${Math.random().toString(16).slice(2)}`;
+    const cs1 = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ idempotency_key: 'vc1', operations: [{ type: 'list.create', list: { name: listName } }] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${cs1.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const listsRes = await request(baseUrl)
+      .get('/lists')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    const list = (listsRes.body.lists ?? []).find((l: any) => l.name === listName);
+    const listId = list.id;
+
+    const cs2 = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ idempotency_key: 'vc2', operations: [{ type: 'list.access.set', listId, access: 'restricted' }] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${cs2.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const cs3 = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ idempotency_key: 'vc3', operations: [{ type: 'list.member.add', listId, userId: m1Id, role: 'viewer' }] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${cs3.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const taskId = randomUUID();
+    const createCs = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({
+        idempotency_key: 'vc4',
+        operations: [{ type: 'task.create', task: { id: taskId, listId, title: 'viewer created', status: 'todo' } }]
+      })
+      .expect(201);
+    expect(createCs.body.changeset.policyDecision).toBe('ALLOW');
+
+    await request(baseUrl)
+      .post(`/changesets/${createCs.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({})
+      .expect(200);
+
+    const created = await request(baseUrl)
+      .get(`/tasks/${taskId}`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .expect(200);
+    expect(created.body.task.title).toBe('viewer created');
+
+    const updateCs = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({
+        idempotency_key: 'vc5',
+        operations: [{ type: 'task.update', taskId, expectedVersion: 0, patch: { title: 'viewer updated' } }]
+      })
+      .expect(201);
+    expect(updateCs.body.changeset.policyDecision).toBe('ALLOW');
+
+    await request(baseUrl)
+      .post(`/changesets/${updateCs.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({})
+      .expect(200);
+
+    const updated = await request(baseUrl)
+      .get(`/tasks/${taskId}`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .expect(200);
+    expect(updated.body.task.title).toBe('viewer updated');
+
+    await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${m2Token}`)
+      .send({
+        idempotency_key: 'vc5b',
+        operations: [{ type: 'task.update', taskId, expectedVersion: 1, patch: { title: 'other viewer updated' } }]
+      })
+      .expect(403);
+
+    const completeCs = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({
+        idempotency_key: 'vc6',
+        operations: [{ type: 'task.update', taskId, expectedVersion: 0, patch: { status: 'done' } }]
+      })
+      .expect(201);
+    expect(completeCs.body.changeset.policyDecision).toBe('ALLOW');
+
+    await request(baseUrl)
+      .post(`/changesets/${completeCs.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({})
+      .expect(200);
+
+    const completed = await request(baseUrl)
+      .get(`/tasks/${taskId}`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .expect(200);
+    expect(completed.body.task.status).toBe('done');
+  });
+
+  it('explicit editor on a restricted list can manage watchers without approval even with employee workspace role', async () => {
+    const listName = `Watcher Edit ${Math.random().toString(16).slice(2)}`;
+    const cs1 = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ idempotency_key: 'we1', operations: [{ type: 'list.create', list: { name: listName } }] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${cs1.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const listsRes = await request(baseUrl)
+      .get('/lists')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    const list = (listsRes.body.lists ?? []).find((l: any) => l.name === listName);
+    const listId = list.id;
+
+    const cs2 = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ idempotency_key: 'we2', operations: [{ type: 'list.access.set', listId, access: 'restricted' }] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${cs2.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const cs3 = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({ idempotency_key: 'we3', operations: [{ type: 'list.member.add', listId, userId: m1Id, role: 'editor' }] })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${cs3.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const taskId = randomUUID();
+    const createCs = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({
+        idempotency_key: 'we4',
+        operations: [{ type: 'task.create', task: { id: taskId, listId, title: 'watcher writable', status: 'todo' } }]
+      })
+      .expect(201);
+    await request(baseUrl)
+      .post(`/changesets/${createCs.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const watcherCs = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({ idempotency_key: 'we5', operations: [{ type: 'task.watcher.add', taskId, userId: m2Id }] })
+      .expect(201);
+    expect(watcherCs.body.changeset.policyDecision).toBe('ALLOW');
+
+    await request(baseUrl)
+      .post(`/changesets/${watcherCs.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .send({})
+      .expect(200);
+
+    const watchers = await request(baseUrl)
+      .get(`/tasks/${taskId}/watchers`)
+      .set('authorization', `Bearer ${m1Token}`)
+      .expect(200);
+    expect((watchers.body.watchers ?? []).some((w: any) => w.user?.id === m2Id)).toBe(true);
+  });
+
   it('comments are readable only with task access', async () => {
     const listName = `C ${Math.random().toString(16).slice(2)}`;
     const cs1 = await request(baseUrl)
@@ -362,4 +558,3 @@ describe('P3 list sharing + collaboration (integration)', () => {
       .expect(409);
   });
 });
-

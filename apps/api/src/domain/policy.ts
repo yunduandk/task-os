@@ -36,7 +36,7 @@ export function decidePolicy(opts: {
   actorType: 'human' | 'agent' | 'integration' | 'system';
   actorId?: string;
   actorScopes: string[];
-  actorRole?: 'boss' | 'manager' | 'employee' | null;
+  actorRole?: 'boss' | 'employee' | null;
   operations: Operation[];
 })
   : PolicyDecision {
@@ -56,7 +56,7 @@ export function decidePolicy(opts: {
     return { decision: 'DENY', riskScore: 100, reason: 'Missing scope: write' };
   }
 
-  // RBAC gate (P3): employees have limited write access, boss/manager have full access.
+  // RBAC gate (P3): employees have limited write access, boss has full access.
   if (needsWrite && (opts.actorType === 'human' || opts.actorType === 'integration')) {
     const role = opts.actorRole ?? null;
     // employee role has limited permissions (checked per-operation below)
@@ -112,8 +112,8 @@ export function decidePolicy(opts: {
       if (opts.actorType !== 'human') {
         return { decision: 'DENY', riskScore: 100, reason: 'Only human can hard delete tasks (MVP)' };
       }
-      if ((opts.actorRole ?? null) !== 'boss' && (opts.actorRole ?? null) !== 'manager') {
-        return { decision: 'DENY', riskScore: 100, reason: 'Manager role required to hard delete tasks' };
+      if ((opts.actorRole ?? null) !== 'boss') {
+        return { decision: 'DENY', riskScore: 100, reason: 'Boss role required to hard delete tasks' };
       }
       requireApproval = true;
       continue;
@@ -140,31 +140,40 @@ export function decidePolicy(opts: {
       if (opts.actorType !== 'human') {
         return { decision: 'DENY', riskScore: 100, reason: 'Only human can manage list sharing (MVP)' };
       }
-      if ((opts.actorRole ?? null) !== 'boss' && (opts.actorRole ?? null) !== 'manager') {
-        return { decision: 'DENY', riskScore: 100, reason: 'Manager role required to manage list sharing' };
+      if ((opts.actorRole ?? null) !== 'boss') {
+        return { decision: 'DENY', riskScore: 100, reason: 'Boss role required to manage list sharing' };
       }
-      if ((opts.actorRole ?? null) !== 'boss' || opts.operations.length > 1) requireApproval = true;
+      if (opts.operations.length > 1) requireApproval = true;
       continue;
     }
 
-    // Workspace member management: BOSS/Manager can manage, only BOSS can assign BOSS role
-    if (op.type === 'workspace.member.add' || op.type === 'workspace.member.update_role' || op.type === 'workspace.member.remove') {
+    if (op.type === 'workspace.member.update_role') {
       risk += 80;
       if (opts.actorType !== 'human') {
         return { decision: 'DENY', riskScore: 100, reason: 'Only human can manage workspace members' };
       }
-      if ((opts.actorRole ?? null) !== 'boss' && (opts.actorRole ?? null) !== 'manager') {
-        return { decision: 'DENY', riskScore: 100, reason: 'Manager role required to manage workspace members' };
+      if ((opts.actorRole ?? null) !== 'boss') {
+        return { decision: 'DENY', riskScore: 100, reason: 'Only BOSS can change workspace member roles' };
+      }
+      if (opts.operations.length > 1) requireApproval = true;
+      continue;
+    }
+
+    // Workspace member management: only BOSS can add/remove, and only BOSS can change roles
+    if (op.type === 'workspace.member.add' || op.type === 'workspace.member.remove') {
+      risk += 80;
+      if (opts.actorType !== 'human') {
+        return { decision: 'DENY', riskScore: 100, reason: 'Only human can manage workspace members' };
+      }
+      if ((opts.actorRole ?? null) !== 'boss') {
+        return { decision: 'DENY', riskScore: 100, reason: 'Boss role required to manage workspace members' };
       }
       // Only BOSS can assign BOSS role
       if (op.type === 'workspace.member.add' && op.member.role === 'boss' && (opts.actorRole ?? null) !== 'boss') {
         return { decision: 'DENY', riskScore: 100, reason: 'Only BOSS can assign BOSS role' };
       }
-      if (op.type === 'workspace.member.update_role' && op.role === 'boss' && (opts.actorRole ?? null) !== 'boss') {
-        return { decision: 'DENY', riskScore: 100, reason: 'Only BOSS can assign BOSS role' };
-      }
       // Keep membership changes behind approvals unless performed by the boss as a single-op change.
-      if ((opts.actorRole ?? null) !== 'boss' || opts.operations.length > 1) requireApproval = true;
+      if (opts.operations.length > 1) requireApproval = true;
       continue;
     }
 
@@ -181,7 +190,7 @@ export function decidePolicy(opts: {
     if (op.type === 'task.assign') {
       risk += 20;
       if (opts.actorType !== 'human') requireApproval = true;
-      else if ((opts.actorRole ?? null) !== 'boss' && (opts.actorRole ?? null) !== 'manager') {
+      else if ((opts.actorRole ?? null) !== 'boss') {
         // Employee assigning others is a higher-risk collaboration action.
         if (op.userId && opts.actorId && op.userId !== opts.actorId) requireApproval = true;
       }
@@ -190,10 +199,6 @@ export function decidePolicy(opts: {
 
     if (op.type === 'task.watcher.add' || op.type === 'task.watcher.remove') {
       risk += 10;
-      if (opts.actorType !== 'human') requireApproval = true;
-      else if ((opts.actorRole ?? null) !== 'boss' && (opts.actorRole ?? null) !== 'manager') {
-        if (opts.actorId && op.userId !== opts.actorId) requireApproval = true;
-      }
       continue;
     }
 

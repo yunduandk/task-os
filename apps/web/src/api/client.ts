@@ -1,6 +1,6 @@
 import { isDesktop } from '../platform';
 import { invoke } from '@tauri-apps/api/core';
-import { DESKTOP_API_BASE, DESKTOP_API_HOST, isDesktopLikeRuntime } from '../platform/desktopConfig';
+import { DESKTOP_API_BASE, DESKTOP_API_HOST, DESKTOP_EVENTS_BASE, isDesktopLikeRuntime } from '../platform/desktopConfig';
 
 // MOCK mode for testing without backend
 const MOCK_AUTH = import.meta.env.VITE_MOCK_AUTH === 'true' || false;
@@ -386,16 +386,35 @@ async function apiFetch(path: string, init?: RequestInit) {
 export const api = {
   health: () => apiFetch('/health'),
 
-  me: () => apiFetch('/me') as Promise<{ actor: { workspaceId: string; actorType: string; actorId: string; scopes: string[]; role?: 'boss' | 'manager' | 'employee' } }>,
+  me: () => apiFetch('/me') as Promise<{ actor: { workspaceId: string; actorType: string; actorId: string; scopes: string[]; role?: 'boss' | 'employee' } }>,
 
   // Workspace Management
-  workspaces: () => apiFetch('/workspaces') as Promise<{ workspaces: Array<{ id: string; name: string; role: 'boss' | 'manager' | 'employee'; createdAt: string }> }>,
+  workspaces: () => apiFetch('/workspaces') as Promise<{ workspaces: Array<{ id: string; name: string; role: 'boss' | 'employee'; isPersonal?: boolean; createdAt: string }> }>,
+  listsForCreate: () => apiFetch('/lists/create-options') as Promise<{ lists: any[] }>,
 
   createWorkspace: (name: string, founderFeishuOpenId: string) =>
     apiFetch('/workspaces', {
       method: 'POST',
       body: JSON.stringify({ name, founderFeishuOpenId })
     }) as Promise<{ workspace: { id: string; name: string; createdAt: string } }>,
+
+  switchWorkspace: async (workspaceId: string) => {
+    const body: any = {};
+    if (isDesktop()) body.return_token = true;
+    const response = await apiFetch(`/workspaces/${encodeURIComponent(workspaceId)}/switch`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }) as {
+      ok: boolean;
+      actor: { workspaceId: string; actorType: string; actorId: string; scopes: string[]; role?: 'boss' | 'employee' };
+      workspace: { id: string; name: string };
+      token?: string;
+    };
+    if (response.token) {
+      await saveDesktopToken(response.token);
+    }
+    return response;
+  },
 
   leaveWorkspace: (workspaceId: string) =>
     apiFetch(`/workspaces/${encodeURIComponent(workspaceId)}/leave`, { method: 'POST', body: JSON.stringify({}) }) as Promise<{ success: boolean }>,
@@ -409,17 +428,17 @@ export const api = {
   },
 
   // Invitations
-  inviteMember: (workspaceId: string, email: string, feishuOpenId: string, role: 'boss' | 'manager' | 'employee') =>
+  inviteMember: (workspaceId: string, email: string, displayName: string | undefined, feishuOpenId: string, role: 'boss' | 'employee') =>
     apiFetch(`/workspaces/${encodeURIComponent(workspaceId)}/invite`, {
       method: 'POST',
-      body: JSON.stringify({ email, feishuOpenId, role })
-    }) as Promise<{ invitation: { id: string; email: string; feishuOpenId: string; role: string; expiresAt: string } }>,
+      body: JSON.stringify({ email, displayName, feishuOpenId, role })
+    }) as Promise<{ invitation: { id: string; email: string; displayName: string | null; feishuOpenId: string; role: string; expiresAt: string } }>,
 
   workspaceInvitations: (workspaceId: string) =>
     apiFetch(`/workspaces/${encodeURIComponent(workspaceId)}/invitations`) as Promise<{ invitations: any[] }>,
 
   myInvitations: () =>
-    apiFetch('/me/invitations') as Promise<{ invitations: Array<{ id: string; workspace: { id: string; name: string }; role: string; feishuOpenId: string | null; inviter: { id: string; displayName: string }; createdAt: string; expiresAt: string }> }>,
+    apiFetch('/me/invitations') as Promise<{ invitations: Array<{ id: string; workspace: { id: string; name: string }; displayName: string | null; role: string; feishuOpenId: string | null; inviter: { id: string; displayName: string }; createdAt: string; expiresAt: string }> }>,
 
   acceptInvitation: (invitationId: string) =>
     apiFetch(`/invitations/${encodeURIComponent(invitationId)}/accept`, { method: 'POST', body: JSON.stringify({}) }) as Promise<{ success: boolean; workspaceId: string }>,
@@ -768,9 +787,11 @@ export const api = {
 
 export function createEventSource(opts: { types?: string[]; onEvent: (ev: { id: number; type: string; data: any }) => void; }) {
   const base = getApiBase();
-  // Prefer dedicated /events endpoint for SSE. If base ends with /api,
-  // strip it to avoid routing through generic API proxy settings.
-  const eventsBase = base.endsWith('/api') ? base.slice(0, -4) : base;
+  // Desktop SSE runs inside WebKit, not the Tauri invoke proxy. Use the public
+  // HTTPS host there to avoid ATS blocking insecure http://IP event streams.
+  const eventsBase = isDesktop()
+    ? DESKTOP_EVENTS_BASE
+    : (base.endsWith('/api') ? base.slice(0, -4) : base);
 
   const params = new URLSearchParams();
   // Desktop: pass token in query string (EventSource doesn't support custom headers)

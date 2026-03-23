@@ -114,7 +114,16 @@ export async function dispatchPushForNotifications(opts: {
   for (const n of notifs) {
     const taskTitle = n.resourceType === 'task' ? titleByTaskId.get(n.resourceId) : undefined;
     const msg: PushMessage = {
-      title: n.type === 'reminder' ? '提醒' : String(n.type || '通知'),
+      title:
+        n.type === 'reminder'
+          ? '提醒'
+          : n.type === 'task.assigned'
+            ? '任务已指派给你'
+            : n.type === 'task.notify'
+              ? '你被设为通知人'
+              : n.type === 'task.watcher.added'
+                ? '你被加入关注'
+            : String(n.type || '通知'),
       body: taskTitle ? taskTitle : '你有一条新通知',
       data: {
         notification_id: String(n.id),

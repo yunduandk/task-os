@@ -4,6 +4,34 @@ import { api } from '../../api/client';
 import { localfirst } from '../../localfirst/localfirst';
 import { TaskComposer } from '../../components/TaskComposer';
 import { DueDatePicker } from '../../components/DueDatePicker';
+import { taskDisplayTitle } from '../taskBrief';
+
+function memberPrimaryName(member: any) {
+  return member?.displayName?.trim() || member?.user?.displayName || member?.user?.email || '未命名成员';
+}
+
+function taskPrimaryTitle(task: any) {
+  const title = typeof task?.title === 'string' ? task.title.trim() : '';
+  if (title) return title;
+  return taskDisplayTitle(task);
+}
+
+function taskBriefSummary(task: any) {
+  const brief = typeof task?.briefTitle === 'string' ? task.briefTitle.trim() : typeof task?.brief_title === 'string' ? task.brief_title.trim() : '';
+  const title = taskPrimaryTitle(task);
+  if (brief && brief !== title) return brief;
+  const description = typeof task?.description === 'string' ? task.description.trim().split(/\r?\n/)[0]?.trim() : '';
+  if (description && description !== title) return description;
+  return '';
+}
+
+function pickTaskField(task: any, ...keys: string[]) {
+  for (const key of keys) {
+    const value = task?.[key];
+    if (value !== undefined && value !== null && value !== '') return value;
+  }
+  return null;
+}
 
 export function ListsPage(props: {
   listId: string | null;
@@ -14,11 +42,11 @@ export function ListsPage(props: {
   toast: (t: { kind: Toast['kind']; message: string }) => void;
   event: { id: number; type: string; data: any } | null;
   lfEnabled: boolean;
+  currentUserId?: string | null;
 }) {
   const [allTasks, setAllTasks] = useState<any[]>([]);
   const [agents, setAgents] = useState<any[]>([]);
   const [members, setMembers] = useState<any[]>([]);
-  const [title, setTitle] = useState('');
   const [composerOpen, setComposerOpen] = useState(false);
   const [showAssignedOnly, setShowAssignedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'priority' | 'assignee' | 'dueAt'>('dueAt');
@@ -26,15 +54,39 @@ export function ListsPage(props: {
   const [showSortMenu, setShowSortMenu] = useState(false);
   const [editingDueDate, setEditingDueDate] = useState<{ taskId: string; currentDueAt: string | null } | null>(null);
   const [completingTask, setCompletingTask] = useState<{ id: string; title: string; version: number } | null>(null);
+  const composerDefaultListId = props.listId ?? props.inboxListId ?? props.lists?.[0]?.id ?? null;
+  const isScheduleView = props.smartFilter === 'today' || props.smartFilter === 'tomorrow' || props.smartFilter === 'next7';
+  const isIncompleteView = props.smartFilter === 'incomplete';
+
+  function taskDueIso(task: any) {
+    return pickTaskField(task, 'dueAt', 'due_at');
+  }
+
+  function taskCompletedIso(task: any) {
+    return pickTaskField(task, 'completedAt', 'completed_at');
+  }
+
+  function localDayStartMs(value: string | Date | null | undefined) {
+    if (!value) return null;
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) return null;
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
+
+  function assigneeLabel(task: any) {
+    const assigneeUserId = task.assigneeUserId || task.assignee_user_id;
+    if (!assigneeUserId) return null;
+    const matchedMember = members.find((member: any) => member?.user?.id === assigneeUserId);
+    return matchedMember ? memberPrimaryName(matchedMember) : String(assigneeUserId);
+  }
 
   // Filter tasks based on smartFilter, listId, and assigned filter
   const tasks = useMemo(() => {
     const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const next7Days = new Date(today);
-    next7Days.setDate(next7Days.getDate() + 7);
+    const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const tomorrowStartMs = todayStartMs + 24 * 60 * 60 * 1000;
+    const dayAfterTomorrowStartMs = tomorrowStartMs + 24 * 60 * 60 * 1000;
+    const next7EndMs = todayStartMs + 7 * 24 * 60 * 60 * 1000;
 
     return allTasks.filter((t: any) => {
       // First filter by listId if specified
@@ -52,21 +104,19 @@ export function ListsPage(props: {
         case 'incomplete':
           return t.status !== 'done' && t.status !== 'canceled';
         case 'today': {
-          if (!t.dueAt) return false;
-          const due = new Date(t.dueAt);
-          return due >= today && due < tomorrow;
+          if (t.status === 'done' || t.status === 'canceled') return false;
+          const scheduledDayMs = localDayStartMs(taskDueIso(t));
+          return scheduledDayMs !== null && scheduledDayMs === todayStartMs;
         }
         case 'tomorrow': {
-          if (!t.dueAt) return false;
-          const due = new Date(t.dueAt);
-          const tomorrowEnd = new Date(tomorrow);
-          tomorrowEnd.setDate(tomorrowEnd.getDate() + 1);
-          return due >= tomorrow && due < tomorrowEnd;
+          if (t.status === 'done' || t.status === 'canceled') return false;
+          const scheduledDayMs = localDayStartMs(taskDueIso(t));
+          return scheduledDayMs !== null && scheduledDayMs === tomorrowStartMs;
         }
         case 'next7': {
-          if (!t.dueAt) return false;
-          const due = new Date(t.dueAt);
-          return due >= today && due < next7Days;
+          if (t.status === 'done' || t.status === 'canceled') return false;
+          const scheduledDayMs = localDayStartMs(taskDueIso(t));
+          return scheduledDayMs !== null && scheduledDayMs >= todayStartMs && scheduledDayMs < next7EndMs;
         }
         default:
           return true;
@@ -188,43 +238,352 @@ export function ListsPage(props: {
     next7: '最近 7 天'
   };
 
-  return (
-    <div className="page">
-      <div className="pageHeader">
-        <div>
-          <div className="h1">
-            {props.listId
-              ? `${props.lists.find((l: any) => l.id === props.listId)?.name || '未知区块'} · ${filterLabels[props.smartFilter]}`
-              : `${filterLabels[props.smartFilter]} · 所有区块`
-            }
-            {showAssignedOnly && <span style={{ marginLeft: '8px', color: 'var(--kochiku)' }}>· 指派给我</span>}
+  const currentListName = props.listId
+    ? props.lists.find((l: any) => l.id === props.listId)?.name || '未知区块'
+    : 'Workspace';
+  const pageTitle = props.listId ? `${currentListName} · ${filterLabels[props.smartFilter]}` : `${filterLabels[props.smartFilter]} · 所有区块`;
+  const activeTaskCount = tasks.filter((t: any) => t.status !== 'done' && t.status !== 'canceled').length;
+  const completedTaskCount = allTasks.filter((t: any) => {
+    if (t.status !== 'done') return false;
+    if (props.listId && t.listId !== props.listId) return false;
+    const completedDayMs = localDayStartMs(taskCompletedIso(t));
+    return completedDayMs !== null && completedDayMs === localDayStartMs(new Date());
+  }).length;
+  const overdueCount = tasks.filter((t: any) => {
+    if (!t?.dueAt || t.status === 'done' || t.status === 'canceled') return false;
+    const due = new Date(t.dueAt).getTime();
+    return Number.isFinite(due) && due < Date.now();
+  }).length;
+  const relatedP1Tasks = tasks
+    .filter((t: any) => {
+      if (t.status === 'done' || t.status === 'canceled') return false;
+      if (Number(t?.priority ?? 0) !== 3) return false;
+      const meId = props.currentUserId ?? null;
+      if (!meId) return false;
+      const assigneeUserId = pickTaskField(t, 'assigneeUserId', 'assignee_user_id');
+      const createdBy = pickTaskField(t, 'createdBy', 'created_by');
+      const notifyUserId = pickTaskField(t, 'notifyUserId', 'notify_user_id');
+      return assigneeUserId === meId || createdBy === meId || notifyUserId === meId;
+    })
+    .slice()
+    .sort((a: any, b: any) => {
+      const dueA = a?.dueAt ? new Date(a.dueAt).getTime() : Number.POSITIVE_INFINITY;
+      const dueB = b?.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY;
+      if (dueA !== dueB) return dueA - dueB;
+      return String(b?.updatedAt ?? '').localeCompare(String(a?.updatedAt ?? ''));
+    });
+  const focusTasks = relatedP1Tasks.slice(0, 3);
+  const pendingTasks = tasks.filter((t: any) => t.status !== 'done' && t.status !== 'canceled');
+  const doneTasks = tasks.filter((t: any) => {
+    if (t.status !== 'done') return false;
+    const completedDayMs = localDayStartMs(taskCompletedIso(t));
+    return completedDayMs !== null && completedDayMs === localDayStartMs(new Date());
+  });
+  const incompleteRelationBuckets = useMemo(() => {
+    const buckets = {
+      assigned: [] as any[],
+      created: [] as any[],
+      notify: [] as any[]
+    };
+
+    if (!isIncompleteView) return buckets;
+
+    const meId = props.currentUserId ?? null;
+    if (!meId) return buckets;
+
+    for (const task of allTasks) {
+      if (!task) continue;
+      if (props.listId && task.listId !== props.listId) continue;
+      if (task.status === 'done' || task.status === 'canceled') continue;
+
+      const relation = relationLabel(task);
+      if (relation === '指派给我') buckets.assigned.push(task);
+      else if (relation === '我创建的') buckets.created.push(task);
+      else if (relation === '提醒我') buckets.notify.push(task);
+    }
+
+    const sortBucket = (rows: any[]) =>
+      rows.slice().sort((a: any, b: any) => {
+        const pa = Number.isFinite(a?.priority) ? Number(a.priority) : 0;
+        const pb = Number.isFinite(b?.priority) ? Number(b.priority) : 0;
+        if (pa !== pb) return pb - pa;
+        const da = a?.dueAt ? new Date(a.dueAt).getTime() : Number.POSITIVE_INFINITY;
+        const db = b?.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+        return String(b?.updatedAt ?? '').localeCompare(String(a?.updatedAt ?? ''));
+      });
+
+    return {
+      assigned: sortBucket(buckets.assigned),
+      created: sortBucket(buckets.created),
+      notify: sortBucket(buckets.notify)
+    };
+  }, [allTasks, isIncompleteView, props.currentUserId, props.listId]);
+  const scheduleBuckets = useMemo(() => {
+    const buckets = {
+      morning: [] as any[],
+      afternoon: [] as any[],
+      evening: [] as any[]
+    };
+
+    if (!isScheduleView) return buckets;
+
+    for (const task of tasks) {
+      if (task.status === 'done' || task.status === 'canceled') continue;
+      if (!isRelatedToMe(task)) continue;
+      const raw = taskDueIso(task);
+      if (!raw) continue;
+      const dt = new Date(raw);
+      if (Number.isNaN(dt.getTime())) continue;
+      const hour = dt.getHours();
+      const key = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+      buckets[key as keyof typeof buckets].push(task);
+    }
+
+    const sortBucket = (rows: any[]) =>
+      rows.slice().sort((a: any, b: any) => {
+        const pa = Number.isFinite(a?.priority) ? Number(a.priority) : 0;
+        const pb = Number.isFinite(b?.priority) ? Number(b.priority) : 0;
+        if (pa !== pb) return pb - pa;
+        const da = a?.dueAt ? new Date(a.dueAt).getTime() : Number.POSITIVE_INFINITY;
+        const db = b?.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+        return String(b?.updatedAt ?? '').localeCompare(String(a?.updatedAt ?? ''));
+      });
+
+    return {
+      morning: sortBucket(buckets.morning),
+      afternoon: sortBucket(buckets.afternoon),
+      evening: sortBucket(buckets.evening)
+    };
+  }, [tasks, isScheduleView, props.currentUserId]);
+
+  function relationLabel(task: any) {
+    const meId = props.currentUserId ?? null;
+    const assigneeUserId = pickTaskField(task, 'assigneeUserId', 'assignee_user_id');
+    const notifyUserId = pickTaskField(task, 'notifyUserId', 'notify_user_id');
+    const createdBy = pickTaskField(task, 'createdBy', 'created_by');
+    if (assigneeUserId === meId) return '指派给我';
+    if (notifyUserId === meId) return '提醒我';
+    if (createdBy === meId) return '我创建的';
+    return '与我相关';
+  }
+
+  function isRelatedToMe(task: any) {
+    const meId = props.currentUserId ?? null;
+    if (!meId) return false;
+    const assigneeUserId = pickTaskField(task, 'assigneeUserId', 'assignee_user_id');
+    const notifyUserId = pickTaskField(task, 'notifyUserId', 'notify_user_id');
+    const createdBy = pickTaskField(task, 'createdBy', 'created_by');
+    return assigneeUserId === meId || notifyUserId === meId || createdBy === meId;
+  }
+
+  function dueLabel(dueAt: string | null | undefined) {
+    if (!dueAt) return '无截止日期';
+    const due = new Date(dueAt);
+    if (Number.isNaN(due.getTime())) return '无截止日期';
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const tomorrowStart = todayStart + 24 * 60 * 60 * 1000;
+    const dueDay = new Date(due.getFullYear(), due.getMonth(), due.getDate()).getTime();
+    if (dueDay === todayStart) return '今天';
+    if (dueDay === tomorrowStart) return '明天';
+    return due.toLocaleDateString();
+  }
+
+  function listChipLabel(task: any) {
+    const matched = props.lists.find((list: any) => list.id === task.listId);
+    return matched?.name || currentListName;
+  }
+
+  function renderTaskCard(t: any) {
+    return (
+      <div
+        key={t.id}
+        className="taskCard"
+        onClick={() => props.onSelect(t)}
+        draggable
+        onDragStart={(e) => {
+          try {
+            e.dataTransfer.setData(
+              'application/x-taskos',
+              JSON.stringify({
+                kind: 'task',
+                id: t.id,
+                title: t.title,
+                dueAt: t.dueAt,
+                estimatedMinutes: t.estimatedMinutes,
+                version: t.version
+              })
+            );
+            e.dataTransfer.effectAllowed = 'move';
+          } catch {
+            // ignore
+          }
+        }}
+      >
+        <div className="taskCardCheckColumn">
+          <span
+            className={t.status === 'done' ? 'task-complete-btn completed' : 'task-complete-btn'}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (t.status === 'done') {
+                proposeAndMaybeApply([
+                  {
+                    type: 'task.update',
+                    taskId: t.id,
+                    expectedVersion: t.version,
+                    patch: { status: 'todo' }
+                  }
+                ]).catch((err) => props.toast({ kind: 'error', message: err?.error?.message ?? 'Error' }));
+              } else {
+                setCompletingTask({ id: t.id, title: t.title, version: t.version });
+              }
+            }}
+            title={t.status === 'done' ? '标记为未完成' : '完成任务'}
+            role="button"
+            tabIndex={0}
+          >
+            <span className={`task-checkbox ${t.status === 'done' ? 'checked' : ''}`} />
+          </span>
+        </div>
+
+        <div className="taskCardBody">
+          <div className="taskCardTitleRow">
+            <div className={t.deletedAt ? 'title deleted' : t.status === 'done' ? 'title completed' : 'title'}>
+              {taskPrimaryTitle(t)}
+            </div>
+            <div className="taskCardActions">
+              <span
+                className="task-reschedule-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingDueDate({ taskId: t.id, currentDueAt: t.dueAt });
+                }}
+                title={t.dueAt ? '改期' : '设置截止日期'}
+                role="button"
+                tabIndex={0}
+              >
+                延
+              </span>
+              <span
+                className="task-delete-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  proposeAndMaybeApply([
+                    {
+                      type: 'task.soft_delete',
+                      taskId: t.id,
+                      expectedVersion: t.version
+                    }
+                  ]).catch((err) => props.toast({ kind: 'error', message: err?.error?.message ?? 'Error' }));
+                }}
+                title="删除任务"
+                role="button"
+                tabIndex={0}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18">
+                  <polyline points="3 6 5 6 21 6"/>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                  <line x1="10" y1="11" x2="10" y2="17"/>
+                  <line x1="14" y1="11" x2="14" y2="17"/>
+                </svg>
+              </span>
+            </div>
           </div>
-          <div className="muted">
-            {tasks.length} 个任务 · {props.listId ? '当前区块' : '跨所有区块'}{showAssignedOnly ? ' · 仅显示指派任务' : ''}
+
+          {taskBriefSummary(t) ? <div className="taskCardBrief">{taskBriefSummary(t)}</div> : null}
+
+          <div className="taskCardMetaRow">
+            {t.priority !== null && t.priority !== undefined && (
+              <span className={`task-priority-badge priority-p${4 - t.priority}`}>
+                P{4 - t.priority}
+              </span>
+            )}
+            {(t.assigneeUserId || t.assignee_user_id) && (
+              <span className="taskCardMetaItem" title={`指派人: ${assigneeLabel(t) || (t.assigneeUserId || t.assignee_user_id)}`}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <path d="M20 21a8 8 0 1 0-16 0"/>
+                  <circle cx="12" cy="7" r="4"/>
+                </svg>
+                {assigneeLabel(t)}
+              </span>
+            )}
+            {(t.assigneeAgentId || t.assignee_agent_id) && (
+              <span
+                className="task-assignee-badge"
+                style={{ background: '#667eea', color: 'white' }}
+                title={`AI Agent: ${agents.find(a => a.id === (t.assigneeAgentId || t.assignee_agent_id))?.name || 'AI Agent'}`}
+              >
+                AI
+              </span>
+            )}
+            <span className="taskCardMetaItem">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <rect x="3" y="4" width="18" height="17" rx="2"/>
+                <path d="M8 2v4M16 2v4M3 10h18"/>
+              </svg>
+              {dueLabel(t.dueAt)}
+            </span>
+            <span className="taskCardPill subtle">{listChipLabel(t)}</span>
+            <span className="taskCardPill">v{t.version}</span>
           </div>
         </div>
-        <button onClick={() => refresh().catch(() => {})}>刷新</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page listsWorkspace">
+      <div className="listsHero">
+        <div className="listsHeroCopy">
+          <div className="listsEyebrow">空间</div>
+          <div className="h1">
+            {pageTitle}
+            {showAssignedOnly && <span style={{ marginLeft: '8px', color: 'var(--kochiku)' }}>· 指派给我</span>}
+          </div>
+        </div>
       </div>
 
-      {/* 横向筛选菜单 */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <span className="muted" style={{ fontSize: '13px' }}>筛选：</span>
+      <div className="listsToolbar">
+        <div className="listsToolbarGroup">
+          <span className="muted" style={{ fontSize: '13px' }}>筛选</span>
           <button
             className={showAssignedOnly ? 'secondary active' : 'secondary'}
             onClick={() => setShowAssignedOnly(!showAssignedOnly)}
-            style={{ fontSize: '13px', padding: '4px 12px' }}
+            style={{ fontSize: '13px', padding: '6px 14px' }}
           >
             {showAssignedOnly ? '✓ 指派给我' : '指派给我'}
           </button>
+          <span className="listsToolbarChip">{activeTaskCount} 进行中</span>
+          {overdueCount > 0 ? <span className="listsToolbarChip danger">{overdueCount} 已逾期</span> : null}
         </div>
 
-        {/* 排序按钮 */}
-        <div style={{ position: 'relative' }}>
+        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            onClick={() => setComposerOpen(true)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '6px 14px' }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            创建
+          </button>
+          <button
+            className="secondary"
+            onClick={() => refresh().catch(() => {})}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '6px 14px' }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+            刷新
+          </button>
           <button
             className="secondary"
             onClick={() => setShowSortMenu(!showSortMenu)}
-            style={{ padding: '4px 8px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            style={{ padding: '6px 10px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
             title="排序"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -297,46 +656,6 @@ export function ListsPage(props: {
         </div>
       </div>
 
-      {/* 任务创建 */}
-      <div
-        style={{
-          padding: '16px 20px',
-          background: 'var(--washi)',
-          borderRadius: '20px',
-          boxShadow: '0 4px 20px rgba(0, 0, 0, 0.08)',
-          marginBottom: '16px',
-          cursor: 'pointer',
-          transition: 'box-shadow 0.2s ease, transform 0.1s ease'
-        }}
-        onClick={() => {
-          setTitle('');
-          setComposerOpen(true);
-        }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.boxShadow = '0 6px 28px rgba(0, 0, 0, 0.12)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.boxShadow = '0 4px 20px rgba(0, 0, 0, 0.08)';
-        }}
-      >
-        <div
-          style={{
-            color: 'var(--ink-ghost)',
-            fontSize: '15px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px'
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="12" cy="12" r="10"/>
-            <path d="M12 8v8M8 12h8"/>
-          </svg>
-          点击创建新任务...
-        </div>
-      </div>
-
-      {/* 详细任务创建弹窗 */}
       <TaskComposer
         isOpen={composerOpen}
         onClose={() => setComposerOpen(false)}
@@ -348,7 +667,7 @@ export function ListsPage(props: {
                 task: {
                   title: taskData.title,
                   description: taskData.description,
-                  listId: taskData.listId,
+                  listId: taskData.listId ?? composerDefaultListId,
                   dueAt: taskData.dueAt,
                   priority: taskData.priority,
                   assigneeUserId: taskData.assigneeUserId,
@@ -360,141 +679,174 @@ export function ListsPage(props: {
                 }
               }
             ]);
+            if (taskData.remindOffsetMinutes != null && taskData.dueAt) {
+              try {
+                const recent = await api.tasks({
+                  list_id: taskData.listId ?? composerDefaultListId,
+                  q: taskData.title,
+                  limit: 20
+                });
+                const createdTask = (recent.tasks ?? [])
+                  .filter((task: any) =>
+                    !task.deletedAt &&
+                    String(task.title ?? '').trim() === String(taskData.title ?? '').trim() &&
+                    String(task.dueAt ?? '') === String(taskData.dueAt ?? '')
+                  )
+                  .sort((a: any, b: any) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())[0];
+
+                if (createdTask?.id) {
+                  const reminderIdem = `ui_list_reminder_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+                  const reminderProposal = await api.propose({
+                    idempotency_key: reminderIdem,
+                    operations: [{
+                      type: 'reminder.create',
+                      taskId: createdTask.id,
+                      kind: 'relative_due',
+                      offsetMinutes: Number(taskData.remindOffsetMinutes),
+                      tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+                    }]
+                  });
+                  if (reminderProposal.changeset?.policyDecision === 'ALLOW') {
+                    await api.apply(reminderProposal.changeset.id);
+                  }
+                }
+              } catch {
+                // ignore reminder follow-up failures
+              }
+            }
             props.toast({ kind: 'ok', message: '任务已创建' });
           } catch (e: any) {
-            props.toast({ kind: 'error', message: e?.error?.message ?? 'Error' });
+            props.toast({ kind: 'error', message: e?.error?.message ?? '创建任务失败' });
           }
         }}
         lists={props.lists}
         members={members}
         agents={agents}
-        defaultListId={props.listId}
+        defaultListId={composerDefaultListId}
+        currentUserId={props.currentUserId}
       />
 
-      <div className="table">
-        {tasks.map((t) => (
-          <div
-            key={t.id}
-            className="row taskRow"
-            onClick={(e) => {
-              // 只有在点击行本身时才触发选择，排除子元素的点击
-              if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('title')) {
-                props.onSelect(t);
-              }
-            }}
-            draggable
-            onDragStart={(e) => {
-              try {
-                e.dataTransfer.setData(
-                  'application/x-taskos',
-                  JSON.stringify({
-                    kind: 'task',
-                    id: t.id,
-                    title: t.title,
-                    dueAt: t.dueAt,
-                    estimatedMinutes: t.estimatedMinutes,
-                    version: t.version
-                  })
-                );
-                e.dataTransfer.effectAllowed = 'move';
-              } catch {
-                // ignore
-              }
-            }}
-          >
-            <span
-              className={t.status === 'done' ? 'task-complete-btn completed' : 'task-complete-btn'}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (t.status === 'done') {
-                  // 如果已完成，直接标记为未完成（无需确认）
-                  proposeAndMaybeApply([
-                    {
-                      type: 'task.update',
-                      taskId: t.id,
-                      expectedVersion: t.version,
-                      patch: { status: 'todo' }
-                    }
-                  ]).catch((err) => props.toast({ kind: 'error', message: err?.error?.message ?? 'Error' }));
-                } else {
-                  // 如果未完成，显示确认弹窗
-                  setCompletingTask({ id: t.id, title: t.title, version: t.version });
-                }
-              }}
-              title={t.status === 'done' ? '标记为未完成' : '完成任务'}
-              role="button"
-              tabIndex={0}
-            >
-              <span className={`task-checkbox ${t.status === 'done' ? 'checked' : ''}`} />
-            </span>
-            <div className={t.deletedAt ? 'title deleted' : t.status === 'done' ? 'title completed' : 'title'}>{t.title}</div>
-            {/* 优先级和指派人容器 */}
-            <div className="task-meta-badges">
-              {t.priority !== null && t.priority !== undefined && (
-                <span className={`task-priority-badge priority-p${4 - t.priority}`}>
-                  P{4 - t.priority}
-                </span>
-              )}
-              {/* Show assignee badge - either user or AI agent */}
-              {(t.assigneeUserId || t.assignee_user_id) && (
-                <span className="task-assignee-badge" title={`指派人: ${(t.assigneeUserId || t.assignee_user_id).slice(0, 8)}...`}>
-                  我
-                </span>
-              )}
-              {(t.assigneeAgentId || t.assignee_agent_id) && (
-                <span
-                  className="task-assignee-badge"
-                  style={{ background: '#667eea', color: 'white' }}
-                  title={`AI Agent: ${agents.find(a => a.id === (t.assigneeAgentId || t.assignee_agent_id))?.name || 'AI Agent'}`}
-                >
-                  AI
-                </span>
-              )}
-            </div>
-            <div className="due">
-              {t.dueAt ? new Date(t.dueAt).toLocaleDateString() : <span className="muted">无截止日期</span>}
-            </div>
-            <div className="meta">v{t.version}</div>
-            <span
-              className="task-reschedule-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                setEditingDueDate({ taskId: t.id, currentDueAt: t.dueAt });
-              }}
-              title={t.dueAt ? '改期' : '设置截止日期'}
-              role="button"
-              tabIndex={0}
-            >
-              延
-            </span>
-            <span
-              className="task-delete-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                proposeAndMaybeApply([
-                  {
-                    type: 'task.soft_delete',
-                    taskId: t.id,
-                    expectedVersion: t.version
-                  }
-                ]).catch((err) => props.toast({ kind: 'error', message: err?.error?.message ?? 'Error' }));
-              }}
-              title="删除任务"
-              role="button"
-              tabIndex={0}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18">
-                <polyline points="3 6 5 6 21 6"/>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                <line x1="10" y1="11" x2="10" y2="17"/>
-                <line x1="14" y1="11" x2="14" y2="17"/>
-              </svg>
-            </span>
-          </div>
-        ))}
+      {isScheduleView ? (
+        <div className="listsBodyGrid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px' }}>
+          {([
+            { key: 'morning', title: '上午', items: scheduleBuckets.morning },
+            { key: 'afternoon', title: '下午', items: scheduleBuckets.afternoon },
+            { key: 'evening', title: '晚上', items: scheduleBuckets.evening }
+          ] as const).map((bucket) => (
+            <section key={bucket.key} className="listsTaskSection">
+              <div className="listsSectionHeader">
+                <div>
+                  <div className="listsSectionTitle">{bucket.title}</div>
+                  <div className="listsSectionSubtle">{bucket.items.length} 项</div>
+                </div>
+              </div>
+              <div className="taskCardList">
+                {bucket.items.map((t) => renderTaskCard(t))}
+                {bucket.items.length === 0 ? <div className="empty">暂无{bucket.title}任务</div> : null}
+              </div>
+            </section>
+          ))}
+        </div>
+      ) : isIncompleteView ? (
+        <div className="listsBodyGrid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px' }}>
+          {([
+            { key: 'assigned', title: '指派给我', items: incompleteRelationBuckets.assigned },
+            { key: 'created', title: '我创建的', items: incompleteRelationBuckets.created },
+            { key: 'notify', title: '通知我', items: incompleteRelationBuckets.notify }
+          ] as const).map((bucket) => (
+            <section key={bucket.key} className="listsTaskSection">
+              <div className="listsSectionHeader">
+                <div>
+                  <div className="listsSectionTitle">{bucket.title}</div>
+                  <div className="listsSectionSubtle">{bucket.items.length} 项</div>
+                </div>
+              </div>
+              <div className="taskCardList">
+                {bucket.items.map((t) => renderTaskCard(t))}
+                {bucket.items.length === 0 ? <div className="empty">暂无{bucket.title}任务</div> : null}
+              </div>
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className="listsBodyGrid">
+          <div className="listsTaskColumns">
+            <section className="listsTaskSection">
+              <div className="listsSectionHeader">
+                <div>
+                  <div className="listsSectionTitle">未完成</div>
+                  <div className="listsSectionSubtle">{pendingTasks.length} 项</div>
+                </div>
+              </div>
+              <div className="taskCardList">
+                {pendingTasks.map((t) => renderTaskCard(t))}
+                {pendingTasks.length === 0 ? <div className="empty">暂无未完成任务</div> : null}
+              </div>
+            </section>
 
-        {tasks.length === 0 ? <div className="empty">暂无任务</div> : null}
-      </div>
+            <section className="listsTaskSection">
+              <div className="listsSectionHeader">
+                <div>
+                  <div className="listsSectionTitle">已完成</div>
+                  <div className="listsSectionSubtle">{doneTasks.length} 项</div>
+                </div>
+              </div>
+              <div className="taskCardList">
+                {doneTasks.map((t) => renderTaskCard(t))}
+                {doneTasks.length === 0 ? <div className="empty">暂无已完成任务</div> : null}
+              </div>
+            </section>
+          </div>
+
+          {!isScheduleView && !isIncompleteView ? (
+            <div className="listsInsightsGrid">
+              <div className="listsInsightCard accent">
+                <div className="listsEyebrow">Current Focus</div>
+                <div className="listsInsightTitle">与你相关的 P1 任务</div>
+                <div className="listsInsightText">
+                  {relatedP1Tasks.length > 0 ? `当前有 ${relatedP1Tasks.length} 项需要优先推进。` : '当前没有与你相关的 P1 任务。'}
+                </div>
+                <div className="listsFocusList">
+                  {focusTasks.map((task) => (
+                    <div key={task.id} className="listsFocusItem" onClick={() => props.onSelect(task)} role="button" tabIndex={0}>
+                      <div className="listsFocusItemTop">
+                        <span className="listsFocusPill">P1</span>
+                        <span className="listsFocusRelation">{relationLabel(task)}</span>
+                      </div>
+                      <div className="listsFocusItemTitle">{taskPrimaryTitle(task)}</div>
+                      {taskBriefSummary(task) ? <div className="listsFocusItemBrief">{taskBriefSummary(task)}</div> : null}
+                      <div className="listsFocusMeta">
+                        <span>{dueLabel(task.dueAt)}</span>
+                        <span>{listChipLabel(task)}</span>
+                      </div>
+                    </div>
+                  ))}
+                  {focusTasks.length === 0 ? <div className="listsFocusEmpty">没有需要放进当前焦点卡的任务。</div> : null}
+                </div>
+                <button
+                  onClick={() => setShowAssignedOnly((prev) => !prev)}
+                  className="secondary"
+                  style={{ width: 'fit-content' }}
+                >
+                  {showAssignedOnly ? '查看全部任务' : '聚焦我的任务'}
+                </button>
+              </div>
+              <div className="listsInsightCard compact">
+                <div className="listsInsightIcon">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+                    <path d="M3 17l6-6 4 4 7-7"/>
+                    <path d="M14 8h6v6"/>
+                  </svg>
+                </div>
+                <div className="listsInsightTitle">效率概览</div>
+                <div className="listsInsightText">
+                  已完成 {completedTaskCount} 项，当前活跃 {activeTaskCount} 项{overdueCount > 0 ? `，其中逾期 ${overdueCount} 项` : '，节奏稳定'}。
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* 日期选择弹窗 */}
       {editingDueDate && (

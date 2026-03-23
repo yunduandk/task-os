@@ -57,10 +57,11 @@ services:
     networks:
       - task-os-web
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:80"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80"]
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: 10s
 
   nginx:
     image: nginx:alpine
@@ -69,16 +70,18 @@ services:
       - "80:80"
     volumes:
       - ./nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      - ./downloads:/opt/task-os-downloads:ro
     depends_on:
       - api
       - web
     networks:
       - task-os-web
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:80"]
+      test: ["CMD-SHELL", "wget -q --header='Host: task.aipr.online' --spider http://127.0.0.1:80 || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: 10s
 
 volumes:
   task_os_pg:

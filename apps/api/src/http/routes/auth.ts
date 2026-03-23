@@ -399,7 +399,7 @@ export const registerAuthRoutes: RouteModule = (app: FastifyInstance, ctx: AppCo
     if (!isLoopbackIp(req.ip)) {
       const actor = await requireActor(db, req);
       requireScope(actor, 'read');
-      requireWorkspaceRoleAtLeast(actor, 'manager');
+      requireWorkspaceRoleAtLeast(actor, 'boss');
     }
     reply.header('content-type', 'application/json; charset=utf-8');
     return snapshotMetrics();

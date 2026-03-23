@@ -1,6 +1,9 @@
 export const ALLOWED_NOTIFICATION_TYPES = [
   'approval_decision',
   'reminder',
+  'task.assigned',
+  'task.notify',
+  'task.watcher.added',
   'task.completed',
   'agent_failure',
   'agent_run_failed',

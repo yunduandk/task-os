@@ -39,14 +39,31 @@ export class WebPlatform implements Platform {
     localStorage.removeItem('task_os_token');
   }
 
-  async notify(title: string, body: string): Promise<void> {
+  async notify(title: string, body: string, _opts?: { sound?: boolean }): Promise<boolean> {
     if ('Notification' in window && Notification.permission === 'granted') {
       new Notification(title, { body });
+      return true;
     } else if ('Notification' in window && Notification.permission !== 'denied') {
       const permission = await Notification.requestPermission();
       if (permission === 'granted') {
         new Notification(title, { body });
+        return true;
       }
     }
+    return false;
+  }
+
+  async requestNotificationPermission(): Promise<'granted' | 'denied' | 'default' | 'unsupported'> {
+    if (!('Notification' in window)) return 'unsupported';
+    if (Notification.permission === 'granted') return 'granted';
+    if (Notification.permission === 'denied') return 'denied';
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') return 'granted';
+    if (permission === 'denied') return 'denied';
+    return 'default';
+  }
+
+  async openNotificationSettings(): Promise<void> {
+    return;
   }
 }

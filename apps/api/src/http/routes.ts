@@ -104,6 +104,14 @@ import { registerSystemRoutes } from './routes/modules/system.js';
 
 const ZERO_WIDTH_OR_BOM_RE = /[\u200B-\u200D\uFEFF]/g;
 const ZERO_WIDTH_OR_BOM_DETECT_RE = /[\u200B-\u200D\uFEFF]/;
+const TASK_BRIEF_AI_PRESETS: Record<string, { defaultBaseUrl: string; defaultModel: string }> = {
+  deepseek: { defaultBaseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
+  qwen: { defaultBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen-turbo' },
+  kimi: { defaultBaseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-latest' },
+  glm: { defaultBaseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4-flash' },
+  minimax: { defaultBaseUrl: 'https://api.minimax.chat/v1', defaultModel: 'abab6.5s-chat' },
+  custom: { defaultBaseUrl: '', defaultModel: '' }
+};
 
 function normalizeCredentialText(value: string): string {
   return value.normalize('NFKC').replace(ZERO_WIDTH_OR_BOM_RE, '');
@@ -124,6 +132,124 @@ function getPasswordDiagnostics(rawPassword: string) {
     hasInvisibleCharacters: ZERO_WIDTH_OR_BOM_DETECT_RE.test(rawPassword),
     changedByNormalization: normalized !== rawPassword
   };
+}
+
+function normalizeTaskBriefTitle(raw: string | null | undefined) {
+  const cleaned = String(raw || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[“”"'`]/g, '')
+    .replace(/[，。！？；：、,.!?;:]/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!cleaned) return null;
+  return Array.from(cleaned).slice(0, 10).join('');
+}
+
+function normalizeBriefAiConfig(input: {
+  provider?: string | null;
+  model?: string | null;
+  apiBaseUrl?: string | null;
+}) {
+  const provider = String(input.provider || 'deepseek').trim();
+  let model = input.model?.trim() || null;
+  let apiBaseUrl = input.apiBaseUrl?.trim() || null;
+  const preset = TASK_BRIEF_AI_PRESETS[provider] ?? TASK_BRIEF_AI_PRESETS.deepseek;
+
+  if (provider === 'kimi') {
+    const lowerModel = String(model || '').toLowerCase();
+    const lowerBaseUrl = String(apiBaseUrl || '').toLowerCase();
+    if (lowerModel === 'kimi-for-coding' || !model) {
+      model = preset.defaultModel;
+    }
+    if (lowerBaseUrl.includes('api.kimi.com/coding') || !apiBaseUrl) {
+      apiBaseUrl = preset.defaultBaseUrl;
+    }
+  } else {
+    if (!model && preset.defaultModel) model = preset.defaultModel;
+    if (!apiBaseUrl && preset.defaultBaseUrl) apiBaseUrl = preset.defaultBaseUrl;
+  }
+
+  return { provider, model, apiBaseUrl };
+}
+
+async function callOpenAiCompatibleForTaskBrief(input: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+}) {
+  const resp = await fetch(`${input.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${input.apiKey}`
+    },
+    body: JSON.stringify({
+      model: input.model,
+      temperature: 0.1,
+      max_tokens: 30,
+      messages: [
+        { role: 'system', content: input.systemPrompt },
+        { role: 'user', content: input.userPrompt }
+      ]
+    }),
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!resp.ok) return null;
+  const json: any = await resp.json().catch(() => null);
+  const content = json?.choices?.[0]?.message?.content;
+  if (typeof content === 'string' && content.trim()) return content.trim();
+  if (Array.isArray(content)) {
+    const merged = content
+      .map((x: any) => (typeof x?.text === 'string' ? x.text : ''))
+      .join('')
+      .trim();
+    if (merged) return merged;
+  }
+  return null;
+}
+
+async function generateTaskBriefTitle(db: any, workspaceId: string, task: { title?: string | null; description?: string | null }) {
+  const fullText = [String(task.title || '').trim(), String(task.description || '').trim()].filter(Boolean).join('\n');
+  if (!fullText) return null;
+
+  const [aiCfg] = await db
+    .select({
+      provider: workspaceAiSettings.provider,
+      model: workspaceAiSettings.model,
+      apiBaseUrl: workspaceAiSettings.apiBaseUrl,
+      encryptedApiKey: workspaceAiSettings.encryptedApiKey,
+      enabled: workspaceAiSettings.enabled
+    })
+    .from(workspaceAiSettings)
+    .where(eq(workspaceAiSettings.workspaceId, workspaceId))
+    .limit(1);
+
+  if (!aiCfg?.enabled || !aiCfg?.encryptedApiKey) return null;
+
+  let apiKey = '';
+  try {
+    apiKey = decrypt(aiCfg.encryptedApiKey);
+  } catch {
+    return null;
+  }
+
+  const normalized = normalizeBriefAiConfig({
+    provider: aiCfg.provider,
+    model: aiCfg.model,
+    apiBaseUrl: aiCfg.apiBaseUrl
+  });
+  if (!normalized.model || !normalized.apiBaseUrl) return null;
+
+  const raw = await callOpenAiCompatibleForTaskBrief({
+    baseUrl: normalized.apiBaseUrl,
+    apiKey,
+    model: normalized.model,
+    systemPrompt: '你是任务列表简述助手。请把任务完整内容浓缩成一个中文短句，便于列表展示。只能输出结果本身，不超过10个字，不要标点，不要解释。',
+    userPrompt: `请把这条任务浓缩为10个字以内的简述，只返回简述：\n\n${fullText}`
+  });
+  return normalizeTaskBriefTitle(raw);
 }
 
 const OperationSchema: z.ZodType<Operation> = z.discriminatedUnion('type', [
@@ -179,13 +305,13 @@ const OperationSchema: z.ZodType<Operation> = z.discriminatedUnion('type', [
       email: z.string().email(),
       displayName: z.string().min(1).optional(),
       feishuOpenId: z.string().min(1, 'Feishu open_id is required'),
-      role: z.enum(['boss', 'manager', 'employee'])
+      role: z.enum(['boss', 'employee'])
     })
   }),
   z.object({
     type: z.literal('workspace.member.update_role'),
     userId: z.string().uuid(),
-    role: z.enum(['boss', 'manager', 'employee'])
+    role: z.enum(['boss', 'employee'])
   }),
   z.object({
     type: z.literal('workspace.member.remove'),
@@ -203,7 +329,7 @@ const OperationSchema: z.ZodType<Operation> = z.discriminatedUnion('type', [
     type: z.literal('workspace.invite'),
     inviteeEmail: z.string().email(),
     inviteeFeishuOpenId: z.string().min(1, 'Feishu open_id is required'),
-    role: z.enum(['boss', 'manager', 'employee'])
+    role: z.enum(['boss', 'employee'])
   }),
   z.object({
     type: z.literal('workspace.invitation.accept'),
@@ -599,7 +725,7 @@ const OperationSchema: z.ZodType<Operation> = z.discriminatedUnion('type', [
     type: z.literal('approval_settings.update'),
     patch: z
       .object({
-        approverRoles: z.array(z.enum(['boss', 'manager', 'employee'])).optional(),
+        approverRoles: z.array(z.enum(['boss', 'employee'])).optional(),
         approverUserIds: z.array(z.string().uuid()).optional(),
         allowSelfApprove: z.boolean().optional(),
         defaultTtlMinutes: z.number().int().min(1).max(60 * 24 * 365).nullable().optional(),
@@ -915,7 +1041,7 @@ async function requireWorkspaceOwner(db: any, actor: Actor) {
 
 function actorIsAdminOrOwner(actor: Actor) {
   const role = (actor as any).role ?? null;
-  return role === 'boss' || role === 'manager';
+  return role === 'boss';
 }
 
 async function getListRowOrThrow(tx: any, workspaceId: string, listId: string) {
@@ -928,6 +1054,11 @@ async function getListRowOrThrow(tx: any, workspaceId: string, listId: string) {
   return row;
 }
 
+async function requireListExistsInWorkspace(tx: any, actor: Actor, listId: string | null) {
+  if (!listId) return;
+  await getListRowOrThrow(tx, actor.workspaceId, listId);
+}
+
 async function getTaskRowOrThrow(tx: any, workspaceId: string, taskId: string) {
   const [row] = await tx
     .select()
@@ -936,6 +1067,15 @@ async function getTaskRowOrThrow(tx: any, workspaceId: string, taskId: string) {
     .limit(1);
   if (!row) throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'Task not found' });
   return row;
+}
+
+async function requireListAdmin(tx: any, actor: Actor, listId: string) {
+  if (actor.actorType !== 'human' && actor.actorType !== 'integration') return;
+  if ((actor as any).role === 'boss') return;
+  const access = await listAccessForActor(tx, actor, listId);
+  if (access !== 'editor') {
+    throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'List admin required' });
+  }
 }
 
 // List access model (P3 MVP):
@@ -953,19 +1093,21 @@ async function listAccessForActor(tx: any, actor: Actor, listId: string | null):
   if (actor.actorType === 'agent' || actor.actorType === 'system') return 'editor';
 
   const role = (actor as any).role ?? null;
-  if (role === 'boss' || role === 'manager') return 'editor';
+  if (role === 'boss') return 'editor';
 
   const list = await getListRowOrThrow(tx, actor.workspaceId, listId);
-  if (String(list.access ?? 'workspace') === 'workspace') return role === 'employee' ? 'viewer' : 'editor';
-
-  const [m] = await tx
+  const [explicitMember] = await tx
     .select()
     .from(listMembers)
     .where(and(eq(listMembers.workspaceId, actor.workspaceId), eq(listMembers.listId, listId), eq(listMembers.userId, actor.actorId)))
     .limit(1);
 
-  if (!m) return 'none';
-  return role === 'employee' ? 'viewer' : (String(m.role) === 'editor' ? 'editor' : 'viewer');
+  if (explicitMember) {
+    return String(explicitMember.role) === 'editor' ? 'editor' : 'viewer';
+  }
+
+  if (String(list.access ?? 'workspace') === 'workspace') return role === 'employee' ? 'viewer' : 'editor';
+  return 'none';
 }
 
 async function requireListAccess(tx: any, actor: Actor, listId: string | null, kind: 'read' | 'write') {
@@ -978,6 +1120,45 @@ async function requireTaskAccess(tx: any, actor: Actor, taskId: string, kind: 'r
   const task = await getTaskRowOrThrow(tx, actor.workspaceId, taskId);
   await requireListAccess(tx, actor, (task as any).listId ?? null, kind);
   return task;
+}
+
+async function requireTaskUpdateAccess(
+  tx: any,
+  actor: Actor,
+  taskId: string,
+  patch: Record<string, unknown> | null | undefined
+) {
+  const task = await getTaskRowOrThrow(tx, actor.workspaceId, taskId);
+  const kind = taskUpdateAccessKind(patch);
+  const hasListIdPatch = !!patch && Object.prototype.hasOwnProperty.call(patch as any, 'listId');
+  const isCreatorWrite =
+    kind === 'write' &&
+    actor.actorType === 'human' &&
+    String((task as any).createdBy ?? '') === String(actor.actorId ?? '') &&
+    !hasListIdPatch;
+
+  if (!isCreatorWrite) {
+    await requireListAccess(tx, actor, (task as any).listId ?? null, kind);
+  }
+
+  return task;
+}
+
+function isTaskCompleteOnlyPatch(patch: Record<string, unknown> | null | undefined) {
+  if (!patch || typeof patch !== 'object') return false;
+  const keys = Object.keys(patch);
+  return keys.length === 1 && keys[0] === 'status' && patch.status === 'done';
+}
+
+function isTaskScheduleOnlyPatch(patch: Record<string, unknown> | null | undefined) {
+  if (!patch || typeof patch !== 'object') return false;
+  const keys = Object.keys(patch);
+  return keys.length > 0 && keys.every((key) => key === 'dueAt' || key === 'startAt');
+}
+
+function taskUpdateAccessKind(patch: Record<string, unknown> | null | undefined): 'read' | 'write' {
+  if (isTaskCompleteOnlyPatch(patch) || isTaskScheduleOnlyPatch(patch)) return 'read';
+  return 'write';
 }
 
 async function authorizeOperationsForActor(tx: any, actor: Actor, operations: Operation[]) {
@@ -1018,7 +1199,7 @@ async function authorizeOperationsForActor(tx: any, actor: Actor, operations: Op
       if (actor.actorType !== 'human') {
         throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can manage workspace automation settings (MVP)' });
       }
-      requireWorkspaceRoleAtLeast(actor, 'manager');
+      requireWorkspaceRoleAtLeast(actor, 'boss');
       continue;
     }
 
@@ -1034,12 +1215,12 @@ async function authorizeOperationsForActor(tx: any, actor: Actor, operations: Op
     }
 
     if (op.type === 'task.create') {
-      await requireListAccess(tx, actor, op.task.listId ?? null, 'write');
+      await requireListExistsInWorkspace(tx, actor, op.task.listId ?? null);
       continue;
     }
 
     if (op.type === 'task.update') {
-      const before = await requireTaskAccessCompat(op.taskId, 'write');
+      const before = await requireTaskUpdateAccess(tx, actor, op.taskId, op.patch as Record<string, unknown>);
       if (Object.prototype.hasOwnProperty.call(op.patch as any, 'listId')) {
         const nextListId = (op.patch as any).listId ?? null;
         await requireListAccess(tx, actor, (before as any).listId ?? null, 'write');
@@ -2200,7 +2381,7 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!isLoopbackIp((req as any).ip)) {
       const actor = await requireActor(app.db, req);
       requireScope(actor, 'read');
-      requireWorkspaceRoleAtLeast(actor, 'manager');
+      requireWorkspaceRoleAtLeast(actor, 'boss');
     }
     reply.header('content-type', 'application/json; charset=utf-8');
     return snapshotMetrics();
@@ -2355,7 +2536,7 @@ export async function registerRoutes(app: FastifyInstance) {
 
   // --- Workspace Management API ---
 
-  // Get all workspaces for the current user (excluding personal workspaces)
+  // Get all workspaces for the current user, including the personal workspace.
   app.get('/workspaces', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'read');
@@ -2366,7 +2547,10 @@ export async function registerRoutes(app: FastifyInstance) {
       .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
       .where(and(
         eq(workspaceMembers.userId, actor.actorId),
-        eq(workspaces.isPersonal, false) // Hide personal workspaces
+        or(
+          eq(workspaces.isPersonal, false),
+          eq(workspaceMembers.role, 'boss')
+        )
       ));
 
     return {
@@ -2374,6 +2558,7 @@ export async function registerRoutes(app: FastifyInstance) {
         id: r.workspace.id,
         name: r.workspace.name,
         role: r.member.role,
+        isPersonal: Boolean(r.workspace.isPersonal),
         createdAt: r.workspace.createdAt
       }))
     };
@@ -2460,6 +2645,78 @@ export async function registerRoutes(app: FastifyInstance) {
     return { workspace: { id: newWorkspace.id, name: newWorkspace.name, createdAt: newWorkspace.createdAt } };
   });
 
+  app.post('/workspaces/:id/switch', async (req, reply) => {
+    const actor = await requireActor(app.db, req);
+    requireScope(actor, 'read');
+    if (actor.actorType !== 'human') {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only user token can switch workspace' });
+    }
+
+    const params = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z.object({ return_token: z.boolean().optional() }).parse(req.body ?? {});
+
+    const [targetWorkspace] = await app.db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.id, params.id))
+      .limit(1);
+    if (!targetWorkspace) {
+      throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'Workspace not found' });
+    }
+
+    const [membership] = await app.db
+      .select()
+      .from(workspaceMembers)
+      .where(and(eq(workspaceMembers.workspaceId, params.id), eq(workspaceMembers.userId, actor.actorId)))
+      .limit(1);
+    if (!membership) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Not a member of this workspace' });
+    }
+    if (targetWorkspace.isPersonal && String((membership as any).role) !== 'boss') {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace is only accessible to its owner' });
+    }
+
+    const now = new Date();
+    const token = `ws_${randomUUID().replaceAll('-', '')}`;
+    await app.db.insert(authTokens).values({
+      workspaceId: params.id,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      tokenHash: sha256Hex(token),
+      scopes: actor.scopes,
+      createdAt: now
+    });
+
+    reply.setCookie('task_os_token', token, {
+      httpOnly: true,
+      secure: false,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 30 * 24 * 60 * 60
+    });
+
+    const response: any = {
+      ok: true,
+      actor: {
+        workspaceId: params.id,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        scopes: actor.scopes,
+        role: (membership as any).role ?? 'employee'
+      },
+      workspace: {
+        id: targetWorkspace.id,
+        name: targetWorkspace.name
+      }
+    };
+
+    if (body.return_token) {
+      response.token = token;
+    }
+
+    return response;
+  });
+
   // Leave a workspace
   app.post('/workspaces/:id/leave', async (req) => {
     const actor = await requireActor(app.db, req);
@@ -2510,13 +2767,14 @@ export async function registerRoutes(app: FastifyInstance) {
   app.post('/workspaces/:id/invite', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'write');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const params = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = z.object({
       email: z.string().email(),
+      displayName: z.string().min(1).max(100).optional(),
       feishuOpenId: z.string().min(1, 'Feishu open_id is required'),
-      role: z.enum(['boss', 'manager', 'employee'])
+      role: z.enum(['boss', 'employee'])
     }).parse(req.body);
 
     // Only BOSS can invite as BOSS
@@ -2525,8 +2783,23 @@ export async function registerRoutes(app: FastifyInstance) {
     }
 
     const workspaceId = params.id;
+    const [workspace] = await app.db
+      .select({ id: workspaces.id, isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+    if (!workspace) {
+      throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'Workspace not found' });
+    }
+    if (workspace.isPersonal) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace cannot invite members' });
+    }
+    if (workspaceId !== actor.workspaceId) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Switch to the target workspace before inviting members' });
+    }
     const inviteeEmail = body.email.toLowerCase().trim();
-    const inviteeFeishuOpenId = body.feishuOpenId.trim();
+    const inviteeDisplayName = typeof body.displayName === 'string' ? body.displayName.trim() || null : null;
+    const requestedInviteeFeishuOpenId = body.feishuOpenId.trim();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); // 7 days
     const token = randomUUID();
@@ -2553,6 +2826,12 @@ export async function registerRoutes(app: FastifyInstance) {
       }
     }
 
+    const existingUserFeishuOpenId =
+      existingUser && typeof (existingUser as any).feishuOpenId === 'string'
+        ? (existingUser as any).feishuOpenId.trim()
+        : '';
+    const inviteeFeishuOpenId = existingUserFeishuOpenId || requestedInviteeFeishuOpenId;
+
     // Check for existing pending invitation
     const [existingInvitation] = await app.db
       .select()
@@ -2570,11 +2849,7 @@ export async function registerRoutes(app: FastifyInstance) {
     }
 
     if (existingUser) {
-      const existingFeishuOpenId = typeof (existingUser as any).feishuOpenId === 'string' ? (existingUser as any).feishuOpenId.trim() : '';
-      if (existingFeishuOpenId && existingFeishuOpenId !== inviteeFeishuOpenId) {
-        throw new ApiError({ code: 'CONFLICT', statusCode: 409, message: 'Existing user has a different Feishu open_id' });
-      }
-      if (!existingFeishuOpenId) {
+      if (!existingUserFeishuOpenId) {
         await app.db
           .update(users)
           .set({ feishuOpenId: inviteeFeishuOpenId })
@@ -2589,6 +2864,7 @@ export async function registerRoutes(app: FastifyInstance) {
         workspaceId,
         inviterUserId: actor.actorId,
         inviteeEmail,
+        inviteeDisplayName,
         inviteeFeishuOpenId,
         role: body.role,
         status: 'pending',
@@ -2603,27 +2879,40 @@ export async function registerRoutes(app: FastifyInstance) {
       const [ws] = await app.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
       const [inviter] = await app.db.select().from(users).where(eq(users.id, actor.actorId)).limit(1);
 
-      await upsertNotificationByDedupeKey({
-        tx: app.db,
-        workspaceId: SYSTEM_WORKSPACE_ID,
-        userId: existingUser.id,
-        type: 'workspace.invitation',
-        resourceType: 'workspace_invitation',
-        resourceId: invitation.id,
-        dedupeKey: `workspace.invitation:${invitation.id}:${existingUser.id}`,
-        payload: {
-          invitationId: invitation.id,
-          workspaceId,
-          workspaceName: ws?.name,
-          role: body.role,
-          inviterId: actor.actorId,
-          inviterName: inviter?.displayName
-        },
-        deliveredAt: now
-      });
+      try {
+        await upsertNotificationByDedupeKey({
+          tx: app.db,
+          workspaceId: SYSTEM_WORKSPACE_ID,
+          userId: existingUser.id,
+          type: 'workspace.invitation',
+          resourceType: 'workspace_invitation',
+          resourceId: invitation.id,
+          dedupeKey: `workspace.invitation:${invitation.id}:${existingUser.id}`,
+          payload: {
+            invitationId: invitation.id,
+            workspaceId,
+            workspaceName: ws?.name,
+            role: body.role,
+            inviterId: actor.actorId,
+            inviterName: inviter?.displayName
+          },
+          deliveredAt: now
+        });
+      } catch (err) {
+        req.log.warn({ err, invitationId: invitation.id, existingUserId: existingUser.id }, 'Failed to create workspace invitation notification');
+      }
     }
 
-    return { invitation: { id: invitation.id, email: inviteeEmail, feishuOpenId: inviteeFeishuOpenId, role: body.role, expiresAt } };
+    return {
+      invitation: {
+        id: invitation.id,
+        email: inviteeEmail,
+        displayName: inviteeDisplayName,
+        feishuOpenId: inviteeFeishuOpenId,
+        role: body.role,
+        expiresAt
+      }
+    };
   });
 
   // Get pending invitations for workspace (BOSS only)
@@ -2633,6 +2922,17 @@ export async function registerRoutes(app: FastifyInstance) {
     requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const params = z.object({ id: z.string().uuid() }).parse(req.params);
+    if (params.id !== actor.workspaceId) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Switch to the target workspace before viewing invitations' });
+    }
+    const [workspace] = await app.db
+      .select({ isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, params.id))
+      .limit(1);
+    if (workspace?.isPersonal) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace does not support invitations' });
+    }
 
     const invitations = await app.db
       .select({ invitation: workspaceInvitations, inviter: users })
@@ -2649,6 +2949,7 @@ export async function registerRoutes(app: FastifyInstance) {
       invitations: invitations.map((r: any) => ({
         id: r.invitation.id,
         email: r.invitation.inviteeEmail,
+        displayName: r.invitation.inviteeDisplayName ?? null,
         feishuOpenId: r.invitation.inviteeFeishuOpenId,
         role: r.invitation.role,
         status: r.invitation.status,
@@ -2681,6 +2982,7 @@ export async function registerRoutes(app: FastifyInstance) {
       .innerJoin(workspaces, eq(workspaceInvitations.workspaceId, workspaces.id))
       .innerJoin(users, eq(workspaceInvitations.inviterUserId, users.id))
       .where(and(
+        eq(workspaces.isPersonal, false),
         eq(workspaceInvitations.inviteeEmail, user.email),
         eq(workspaceInvitations.status, 'pending'),
         gte(workspaceInvitations.expiresAt, new Date())
@@ -2691,6 +2993,7 @@ export async function registerRoutes(app: FastifyInstance) {
       invitations: invitations.map((r: any) => ({
         id: r.invitation.id,
         workspace: { id: r.workspace.id, name: r.workspace.name },
+        displayName: r.invitation.inviteeDisplayName ?? null,
         role: r.invitation.role,
         feishuOpenId: r.invitation.inviteeFeishuOpenId,
         inviter: { id: r.inviter.id, displayName: r.inviter.displayName },
@@ -2717,6 +3020,14 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!invitation) {
       throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'Invitation not found' });
     }
+    const [workspace] = await app.db
+      .select({ isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, (invitation as any).workspaceId))
+      .limit(1);
+    if (workspace?.isPersonal) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace invitation is not allowed' });
+    }
 
     // Verify user's email matches invitation
     const [user] = await app.db
@@ -2731,9 +3042,6 @@ export async function registerRoutes(app: FastifyInstance) {
 
     const invitationFeishuOpenId = typeof (invitation as any).inviteeFeishuOpenId === 'string' ? (invitation as any).inviteeFeishuOpenId.trim() : '';
     const userFeishuOpenId = typeof (user as any).feishuOpenId === 'string' ? (user as any).feishuOpenId.trim() : '';
-    if (userFeishuOpenId && invitationFeishuOpenId && userFeishuOpenId !== invitationFeishuOpenId) {
-      throw new ApiError({ code: 'CONFLICT', statusCode: 409, message: 'Invitation Feishu open_id does not match your account' });
-    }
     if (!userFeishuOpenId && invitationFeishuOpenId) {
       await app.db
         .update(users)
@@ -2753,6 +3061,7 @@ export async function registerRoutes(app: FastifyInstance) {
     await app.db.insert(workspaceMembers).values({
       workspaceId: (invitation as any).workspaceId,
       userId: actor.actorId,
+      displayName: (invitation as any).inviteeDisplayName ?? null,
       role: (invitation as any).role,
       createdAt: now
     });
@@ -2797,9 +3106,6 @@ export async function registerRoutes(app: FastifyInstance) {
 
     const invitationFeishuOpenId = typeof (invitation as any).inviteeFeishuOpenId === 'string' ? (invitation as any).inviteeFeishuOpenId.trim() : '';
     const userFeishuOpenId = typeof (user as any).feishuOpenId === 'string' ? (user as any).feishuOpenId.trim() : '';
-    if (userFeishuOpenId && invitationFeishuOpenId && userFeishuOpenId !== invitationFeishuOpenId) {
-      throw new ApiError({ code: 'CONFLICT', statusCode: 409, message: 'Invitation Feishu open_id does not match your account' });
-    }
     if (!userFeishuOpenId && invitationFeishuOpenId) {
       await app.db
         .update(users)
@@ -2841,6 +3147,7 @@ export async function registerRoutes(app: FastifyInstance) {
 
     return {
       members: rows.map((r: any) => ({
+        displayName: r.member.displayName ?? null,
         user: { id: r.user.id, email: r.user.email, displayName: r.user.displayName, feishuOpenId: r.user.feishuOpenId ?? null },
         role: r.member.role,
         createdAt: r.member.createdAt
@@ -4828,6 +5135,19 @@ export async function registerRoutes(app: FastifyInstance) {
     return { lists: rows };
   });
 
+  app.get('/lists/create-options', async (req) => {
+    const actor = await requireActor(app.db, req);
+    requireScope(actor, 'read');
+
+    const rows = await app.db
+      .select()
+      .from(lists)
+      .where(eq(lists.workspaceId, actor.workspaceId))
+      .orderBy(lists.sortOrder, lists.createdAt);
+
+    return { lists: rows };
+  });
+
   // Alias for clients that model "projects" at the same level as lists.
   // MVP: projects == lists (no separate projects table yet).
   app.get('/projects', async (req) => {
@@ -4883,11 +5203,10 @@ export async function registerRoutes(app: FastifyInstance) {
     };
   });
 
-  // Update list access mode (workspace/restricted) - only BOSS/manager can do this
+  // Update list access mode - BOSS or current list admin can do this
   app.put('/lists/:id/access', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'write');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
 
     const p = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = z.object({
@@ -4905,6 +5224,8 @@ export async function registerRoutes(app: FastifyInstance) {
       throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'List not found' });
     }
 
+    await requireListAdmin(app.db, actor, p.id);
+
     const [updated] = await app.db
       .update(lists)
       .set({ access: body.access, updatedAt: new Date() })
@@ -4914,11 +5235,10 @@ export async function registerRoutes(app: FastifyInstance) {
     return { list: updated };
   });
 
-  // Add or update list member permission - only BOSS/manager can do this
+  // Add or update list member permission - BOSS or current list admin can do this
   app.put('/lists/:id/members/:userId', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'write');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
 
     const p = z.object({
       id: z.string().uuid(),
@@ -4939,6 +5259,8 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!list) {
       throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'List not found' });
     }
+
+    await requireListAdmin(app.db, actor, p.id);
 
     // Verify user is a workspace member
     const [wsMember] = await app.db
@@ -4995,16 +5317,17 @@ export async function registerRoutes(app: FastifyInstance) {
     return { member: result };
   });
 
-  // Remove list member permission - only BOSS/manager can do this
+  // Remove list member permission - BOSS or current list admin can do this
   app.delete('/lists/:id/members/:userId', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'write');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
 
     const p = z.object({
       id: z.string().uuid(),
       userId: z.string().uuid()
     }).parse(req.params);
+
+    await requireListAdmin(app.db, actor, p.id);
 
     await app.db
       .delete(listMembers)
@@ -5616,7 +5939,7 @@ export async function registerRoutes(app: FastifyInstance) {
     },
     kimi: {
       name: 'Kimi (月之暗面)',
-      models: ['moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
+      models: ['kimi-latest', 'kimi-thinking-preview', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
       defaultBaseUrl: 'https://api.moonshot.cn/v1'
     },
     glm: {
@@ -5635,6 +5958,34 @@ export async function registerRoutes(app: FastifyInstance) {
       defaultBaseUrl: ''
     }
   };
+
+  function normalizeAiProviderConfig(input: {
+    provider?: string | null;
+    model?: string | null;
+    apiBaseUrl?: string | null;
+  }) {
+    const provider = (input.provider || 'deepseek').trim();
+    let model = input.model?.trim() || null;
+    let apiBaseUrl = input.apiBaseUrl?.trim() || null;
+
+    if (provider === 'kimi') {
+      const normalizedBaseUrl = AI_PRESETS.kimi.defaultBaseUrl;
+      const normalizedModel = AI_PRESETS.kimi.models[0];
+      const lowerModel = String(model || '').toLowerCase();
+      const lowerBaseUrl = String(apiBaseUrl || '').toLowerCase();
+      const isCodingOnlyModel = lowerModel === 'kimi-for-coding';
+      const isCodingOnlyBaseUrl = lowerBaseUrl.includes('api.kimi.com/coding');
+
+      if (isCodingOnlyModel || !model) {
+        model = normalizedModel;
+      }
+      if (isCodingOnlyBaseUrl || !apiBaseUrl) {
+        apiBaseUrl = normalizedBaseUrl;
+      }
+    }
+
+    return { provider, model, apiBaseUrl };
+  }
 
   // 获取 AI 设置
   app.get('/ai-settings', async (req) => {
@@ -5656,8 +6007,18 @@ export async function registerRoutes(app: FastifyInstance) {
       .where(eq(workspaceAiSettings.workspaceId, actor.workspaceId))
       .limit(1);
 
+    const normalized = row
+      ? normalizeAiProviderConfig({
+          provider: row.provider,
+          model: row.model,
+          apiBaseUrl: row.apiBaseUrl
+        })
+      : null;
+
     return {
-      settings: row ?? { provider: 'deepseek', model: null, apiBaseUrl: null, enabled: false, hasApiKey: false },
+      settings: row
+        ? { ...row, ...normalized }
+        : { provider: 'deepseek', model: null, apiBaseUrl: null, enabled: false, hasApiKey: false },
       presets: AI_PRESETS
     };
   });
@@ -5669,6 +6030,7 @@ export async function registerRoutes(app: FastifyInstance) {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human users can update AI settings' });
     }
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const body = z.object({
       provider: z.enum(['deepseek', 'qwen', 'kimi', 'glm', 'minimax', 'custom']).optional(),
@@ -5678,12 +6040,17 @@ export async function registerRoutes(app: FastifyInstance) {
       enabled: z.boolean().optional()
     }).parse(req.body);
 
+    const normalized = normalizeAiProviderConfig({
+      provider: body.provider,
+      model: body.model,
+      apiBaseUrl: body.apiBaseUrl
+    });
     const now = new Date();
     const updateData: any = { updatedAt: now };
 
-    if (body.provider !== undefined) updateData.provider = body.provider;
-    if (body.model !== undefined) updateData.model = body.model || null;
-    if (body.apiBaseUrl !== undefined) updateData.apiBaseUrl = body.apiBaseUrl || null;
+    if (body.provider !== undefined) updateData.provider = normalized.provider;
+    if (body.model !== undefined) updateData.model = normalized.model;
+    if (body.apiBaseUrl !== undefined) updateData.apiBaseUrl = normalized.apiBaseUrl;
     if (body.enabled !== undefined) updateData.enabled = body.enabled;
 
     // 加密 API Key
@@ -5713,9 +6080,9 @@ export async function registerRoutes(app: FastifyInstance) {
     } else {
       await app.db.insert(workspaceAiSettings).values({
         workspaceId: actor.workspaceId,
-        provider: body.provider ?? 'deepseek',
-        model: body.model ?? null,
-        apiBaseUrl: body.apiBaseUrl ?? null,
+        provider: normalized.provider ?? 'deepseek',
+        model: normalized.model,
+        apiBaseUrl: normalized.apiBaseUrl,
         encryptedApiKey: updateData.encryptedApiKey ?? null,
         keyEncryptionMeta: updateData.keyEncryptionMeta ?? null,
         enabled: body.enabled ?? false
@@ -5729,6 +6096,10 @@ export async function registerRoutes(app: FastifyInstance) {
   app.post('/ai-settings/test', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'read');
+    if (actor.actorType !== 'human') {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human users can test AI settings' });
+    }
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const body = z.object({
       provider: z.enum(['deepseek', 'qwen', 'kimi', 'glm', 'minimax', 'custom']),
@@ -5762,12 +6133,17 @@ export async function registerRoutes(app: FastifyInstance) {
       throw new ApiError({ code: 'BAD_REQUEST', statusCode: 400, message: 'API key is required' });
     }
 
-    const baseUrl = body.apiBaseUrl || AI_PRESETS[body.provider]?.defaultBaseUrl;
+    const normalized = normalizeAiProviderConfig({
+      provider: body.provider,
+      model: body.model,
+      apiBaseUrl: body.apiBaseUrl
+    });
+    const baseUrl = normalized.apiBaseUrl || AI_PRESETS[body.provider]?.defaultBaseUrl;
     if (!baseUrl) {
       throw new ApiError({ code: 'BAD_REQUEST', statusCode: 400, message: 'API base URL is required' });
     }
 
-    const model = body.model || AI_PRESETS[body.provider]?.models[0];
+    const model = normalized.model || AI_PRESETS[body.provider]?.models[0];
     if (!model) {
       throw new ApiError({ code: 'BAD_REQUEST', statusCode: 400, message: 'Model is required' });
     }
@@ -5860,6 +6236,8 @@ export async function registerRoutes(app: FastifyInstance) {
     model: string;
     systemPrompt: string;
     userPrompt: string;
+    temperature?: number;
+    maxTokens?: number;
   }): Promise<string> {
     const resp = await fetch(`${input.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
@@ -5869,8 +6247,8 @@ export async function registerRoutes(app: FastifyInstance) {
       },
       body: JSON.stringify({
         model: input.model,
-        temperature: 0.2,
-        max_tokens: 4000,
+        temperature: typeof input.temperature === 'number' ? input.temperature : 0.2,
+        max_tokens: typeof input.maxTokens === 'number' ? input.maxTokens : 4000,
         messages: [
           { role: 'system', content: input.systemPrompt },
           { role: 'user', content: input.userPrompt }
@@ -5972,9 +6350,14 @@ export async function registerRoutes(app: FastifyInstance) {
     } catch {
       throw new ApiError({ code: 'INTERNAL', statusCode: 500, message: 'AI Key 解密失败，请重新保存 AI 设置。' });
     }
-    const provider = aiCfg.provider || 'deepseek';
-    const baseUrl = aiCfg.apiBaseUrl || AI_PRESETS[provider]?.defaultBaseUrl;
-    const model = aiCfg.model || AI_PRESETS[provider]?.models?.[0];
+    const normalizedAiCfg = normalizeAiProviderConfig({
+      provider: aiCfg.provider,
+      model: aiCfg.model,
+      apiBaseUrl: aiCfg.apiBaseUrl
+    });
+    const provider = normalizedAiCfg.provider || 'deepseek';
+    const baseUrl = normalizedAiCfg.apiBaseUrl || AI_PRESETS[provider]?.defaultBaseUrl;
+    const model = normalizedAiCfg.model || AI_PRESETS[provider]?.models?.[0];
     if (!baseUrl || !model) {
       throw new ApiError({
         code: 'BAD_REQUEST',
@@ -6400,6 +6783,9 @@ ${JSON.stringify(payload)}
     const eventTypes = [
       { type: 'approval_decision', description: '审批结果通知', defaultPush: true, defaultEmail: false },
       { type: 'reminder', description: '提醒到期通知', defaultPush: true, defaultEmail: true },
+      { type: 'task.assigned', description: '任务指派通知', defaultPush: true, defaultEmail: false },
+      { type: 'task.notify', description: '任务通知人提醒', defaultPush: true, defaultEmail: false },
+      { type: 'task.watcher.added', description: '任务关注提醒', defaultPush: true, defaultEmail: false },
       { type: 'task.completed', description: '任务完成通知', defaultPush: true, defaultEmail: false },
       { type: 'agent_failure', description: 'Agent 任务失败通知', defaultPush: true, defaultEmail: false },
       { type: 'agent_run_failed', description: 'Agent 运行失败通知', defaultPush: true, defaultEmail: false },
@@ -6491,7 +6877,7 @@ ${JSON.stringify(payload)}
   app.get('/approval-settings', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'read');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const [row] = await app.db
       .select()
@@ -7861,7 +8247,17 @@ ${JSON.stringify(payload)}
       return row ?? appr;
     });
 
-    return { approval: updated };
+    const [approvedRow] = await app.db
+      .select()
+      .from(approvals)
+      .where(and(eq(approvals.workspaceId, actor.workspaceId), eq(approvals.id, p.id)))
+      .limit(1);
+
+    if (approvedRow?.changesetId) {
+      await applyChangesetCore({ db: app.db, actor, requestId: req.id, changesetId: approvedRow.changesetId });
+    }
+
+    return { approval: approvedRow ?? updated };
   });
 
   app.post('/approvals/:id/reject', async (req) => {
@@ -8006,7 +8402,7 @@ ${JSON.stringify(payload)}
   app.post('/agents', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'write');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const body = z
       .object({
@@ -8047,7 +8443,7 @@ ${JSON.stringify(payload)}
   app.patch('/agents/:id', async (req) => {
     const actor = await requireActor(app.db, req);
     requireScope(actor, 'write');
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const p = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = z
@@ -11108,7 +11504,7 @@ async function applyOperation(opts: {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can manage list sharing (MVP)' });
     }
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    await requireListAdmin(tx, actor, op.listId);
 
     const [before] = await tx
       .select()
@@ -11267,7 +11663,7 @@ async function applyOperation(opts: {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can manage list members (MVP)' });
     }
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    await requireListAdmin(tx, actor, op.listId);
 
     const list = await getListRowOrThrow(tx, actor.workspaceId, op.listId);
     if (String(list.access ?? 'workspace') !== 'restricted') {
@@ -11351,7 +11747,15 @@ async function applyOperation(opts: {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can manage members (MVP)' });
     }
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
+    const [workspace] = await tx
+      .select({ isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, actor.workspaceId))
+      .limit(1);
+    if (workspace?.isPersonal) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace cannot manage members' });
+    }
 
     const email = String(op.member.email ?? '').trim().toLowerCase();
     if (!email) throw new ApiError({ code: 'VALIDATION_ERROR', statusCode: 400, message: 'email is required' });
@@ -11377,10 +11781,14 @@ async function applyOperation(opts: {
       if (existingFeishuOpenId && existingFeishuOpenId !== feishuOpenId) {
         throw new ApiError({ code: 'CONFLICT', statusCode: 409, message: 'User already has a different Feishu open_id' });
       }
+      const userUpdates: Record<string, string> = {};
       if (!existingFeishuOpenId) {
+        userUpdates.feishuOpenId = feishuOpenId;
+      }
+      if (Object.keys(userUpdates).length > 0) {
         [user] = await tx
           .update(users)
-          .set({ feishuOpenId })
+          .set(userUpdates)
           .where(eq(users.id, user.id))
           .returning();
       }
@@ -11400,16 +11808,20 @@ async function applyOperation(opts: {
       .limit(1);
 
     const now = new Date();
+    const memberUpsertValues: Record<string, unknown> = { role: desiredRole };
+    if (displayNameRaw) {
+      memberUpsertValues.displayName = displayNameRaw;
+    }
 
     const [after] = before
       ? await tx
           .update(workspaceMembers)
-          .set({ role: desiredRole })
+          .set(memberUpsertValues)
           .where(and(eq(workspaceMembers.workspaceId, actor.workspaceId), eq(workspaceMembers.userId, user.id)))
           .returning()
       : await tx
           .insert(workspaceMembers)
-          .values({ workspaceId: actor.workspaceId, userId: user.id, role: desiredRole, createdAt: now } as any)
+          .values({ workspaceId: actor.workspaceId, userId: user.id, displayName: displayNameRaw || null, role: desiredRole, createdAt: now } as any)
           .returning();
 
     const finalMember = after ?? before;
@@ -11446,7 +11858,15 @@ async function applyOperation(opts: {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can manage members (MVP)' });
     }
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
+    const [workspace] = await tx
+      .select({ isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, actor.workspaceId))
+      .limit(1);
+    if (workspace?.isPersonal) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace cannot manage members' });
+    }
 
     if (op.role === 'boss') {
       requireWorkspaceRoleAtLeast(actor, 'boss');
@@ -11509,7 +11929,15 @@ async function applyOperation(opts: {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can manage members (MVP)' });
     }
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
+    const [workspace] = await tx
+      .select({ isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, actor.workspaceId))
+      .limit(1);
+    if (workspace?.isPersonal) {
+      throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Personal workspace cannot manage members' });
+    }
 
     const [user] = await tx.select().from(users).where(eq(users.id, op.userId)).limit(1);
     if (!user) throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'User not found' });
@@ -11564,17 +11992,18 @@ async function applyOperation(opts: {
 
   if (op.type === 'task.create') {
     const v = op.task;
-    await requireListAccess(tx, actor, v.listId ?? null, 'write');
+    await requireListExistsInWorkspace(tx, actor, v.listId ?? null);
 
     // Handle AI Agent assignment
     const assigneeUserId = v.assigneeUserId === 'me' ? actor.actorId : (v.assigneeUserId ?? null);
     const assigneeAgentId = v.agentAssignment?.agentId ?? null;
+    const hasExplicitNotifyUser = Object.prototype.hasOwnProperty.call(v, 'notifyUserId') && v.notifyUserId !== undefined;
     const notifyUserIdRaw =
       v.notifyUserId === 'me'
         ? actor.actorId
         : (v.notifyUserId ?? (actor.actorType === 'human' ? actor.actorId : null));
 
-    if (notifyUserIdRaw) {
+    if (hasExplicitNotifyUser && notifyUserIdRaw && notifyUserIdRaw !== assigneeUserId) {
       const [notifyMember] = await tx
         .select()
         .from(workspaceMembers)
@@ -11596,6 +12025,7 @@ async function applyOperation(opts: {
         createdBy: actor.actorType === 'human' ? actor.actorId : null,
         notifyUserId: notifyUserIdRaw,
         title: v.title,
+        briefTitle: null,
         description: v.description ?? '',
         status: v.status ?? 'todo',
         priority: v.priority ?? 0,
@@ -11624,7 +12054,15 @@ async function applyOperation(opts: {
     }
 
     if (!row) throw new ApiError({ code: 'INTERNAL', statusCode: 500, message: 'Failed to create task' });
-    await upsertTaskEmbeddingRow({ tx, workspaceId: actor.workspaceId, task: row });
+    const generatedBriefTitle = await generateTaskBriefTitle(tx, actor.workspaceId, row);
+    const finalRow = generatedBriefTitle
+      ? ((await tx
+          .update(tasks)
+          .set({ briefTitle: generatedBriefTitle, updatedAt: new Date() })
+          .where(eq(tasks.id, row.id))
+          .returning())[0] ?? { ...row, briefTitle: generatedBriefTitle })
+      : row;
+    await upsertTaskEmbeddingRow({ tx, workspaceId: actor.workspaceId, task: finalRow });
 
     await tx.insert(auditEvents).values({
       workspaceId: actor.workspaceId,
@@ -11635,30 +12073,88 @@ async function applyOperation(opts: {
       agentRunId,
       eventType: 'task.created',
       resourceType: 'task',
-      resourceId: row.id,
+      resourceId: finalRow.id,
       before: null,
-      after: row
+      after: finalRow
     });
 
     await tx.insert(outboxEvents).values({
       workspaceId: actor.workspaceId,
       eventType: 'task.created',
       aggregateType: 'task',
-      aggregateId: row.id,
-      payload: { task: row, changeset_id: changesetId, actor }
+      aggregateId: finalRow.id,
+      payload: { task: finalRow, changeset_id: changesetId, actor }
     });
+
+    if (assigneeUserId) {
+      await tx.insert(outboxEvents).values({
+        workspaceId: actor.workspaceId,
+        eventType: 'task.assigned',
+        aggregateType: 'task',
+        aggregateId: finalRow.id,
+        payload: {
+          task_id: finalRow.id,
+          assignee_user_id: assigneeUserId,
+          task: finalRow,
+          changeset_id: changesetId,
+          actor
+        }
+      });
+
+      const notif = await upsertNotificationByDedupeKey({
+        tx,
+        workspaceId: actor.workspaceId,
+        userId: assigneeUserId,
+        type: 'task.assigned',
+        resourceType: 'task',
+        resourceId: finalRow.id,
+        dedupeKey: `task.assigned:${finalRow.id}:v${finalRow.version}:${assigneeUserId}:create`,
+        payload: {
+          task_id: finalRow.id,
+          task_title: finalRow.title,
+          assignee_user_id: assigneeUserId,
+          assigner_user_id: actor.actorType === 'human' ? actor.actorId : null,
+          source: 'task.create'
+        }
+      });
+      if (notif) {
+        await emitNotificationCreatedOutbox({ tx, workspaceId: actor.workspaceId, notification: notif, actor });
+      }
+    }
+
+    if (notifyUserIdRaw) {
+      const notif = await upsertNotificationByDedupeKey({
+        tx,
+        workspaceId: actor.workspaceId,
+        userId: notifyUserIdRaw,
+        type: 'task.notify',
+        resourceType: 'task',
+        resourceId: finalRow.id,
+        dedupeKey: `task.notify:${finalRow.id}:v${finalRow.version}:${notifyUserIdRaw}:create`,
+        payload: {
+          task_id: finalRow.id,
+          task_title: finalRow.title,
+          notify_user_id: notifyUserIdRaw,
+          actor_user_id: actor.actorType === 'human' ? actor.actorId : null,
+          source: 'task.create'
+        }
+      });
+      if (notif) {
+        await emitNotificationCreatedOutbox({ tx, workspaceId: actor.workspaceId, notification: notif, actor });
+      }
+    }
 
     if (assigneeAgentId) {
       await tx.insert(outboxEvents).values({
         workspaceId: actor.workspaceId,
         eventType: 'task.assigned',
         aggregateType: 'task',
-        aggregateId: row.id,
+        aggregateId: finalRow.id,
         payload: {
-          task_id: row.id,
+          task_id: finalRow.id,
           assignee_agent_id: assigneeAgentId,
           assignment_type: v.agentAssignment?.assignmentType ?? 'solo',
-          task: row,
+          task: finalRow,
           changeset_id: changesetId,
           actor
         }
@@ -11677,13 +12173,13 @@ async function applyOperation(opts: {
         await notifyTaskAssigned({
           db: tx,
           agentId: assigneeAgentId,
-          taskId: row.id,
+          taskId: finalRow.id,
           task: {
-            title: row.title,
-            description: row.description,
-            priority: typeof row.priority === 'number' ? row.priority : 0,
-            dueAt: row.dueAt ? row.dueAt.toISOString() : null,
-            status: row.status
+            title: finalRow.title,
+            description: finalRow.description,
+            priority: typeof finalRow.priority === 'number' ? finalRow.priority : 0,
+            dueAt: finalRow.dueAt ? finalRow.dueAt.toISOString() : null,
+            status: finalRow.status
           },
           assignmentType: v.agentAssignment?.assignmentType ?? 'solo'
         });
@@ -11702,7 +12198,15 @@ async function applyOperation(opts: {
     if (!before) throw new ApiError({ code: 'NOT_FOUND', statusCode: 404, message: 'Task not found' });
     if (before.deletedAt) throw new ApiError({ code: 'CONFLICT', statusCode: 409, message: 'Task is deleted' });
 
-    await requireListAccess(tx, actor, (before as any).listId ?? null, 'write');
+    const patchKind = taskUpdateAccessKind(op.patch as Record<string, unknown>);
+    const isCreatorWrite =
+      patchKind === 'write' &&
+      actor.actorType === 'human' &&
+      String((before as any).createdBy ?? '') === String(actor.actorId ?? '') &&
+      !Object.prototype.hasOwnProperty.call(op.patch as any, 'listId');
+    if (!isCreatorWrite) {
+      await requireListAccess(tx, actor, (before as any).listId ?? null, patchKind);
+    }
 
     if (typeof op.expectedVersion === 'number' && before.version !== op.expectedVersion) {
       throw new ApiError({
@@ -11747,7 +12251,21 @@ async function applyOperation(opts: {
       .where(eq(tasks.id, before.id))
       .returning();
 
-    if (after) await upsertTaskEmbeddingRow({ tx, workspaceId: actor.workspaceId, task: after });
+    const shouldRefreshBrief = Boolean(after && (
+      Object.prototype.hasOwnProperty.call(op.patch as any, 'title') ||
+      Object.prototype.hasOwnProperty.call(op.patch as any, 'description') ||
+      !after.briefTitle
+    ));
+    const regeneratedBriefTitle = shouldRefreshBrief ? await generateTaskBriefTitle(tx, actor.workspaceId, after) : after?.briefTitle ?? null;
+    const finalAfter = regeneratedBriefTitle && after && regeneratedBriefTitle !== after.briefTitle
+      ? ((await tx
+          .update(tasks)
+          .set({ briefTitle: regeneratedBriefTitle, updatedAt: new Date() })
+          .where(eq(tasks.id, after.id))
+          .returning())[0] ?? { ...after, briefTitle: regeneratedBriefTitle })
+      : after;
+
+    if (finalAfter) await upsertTaskEmbeddingRow({ tx, workspaceId: actor.workspaceId, task: finalAfter });
 
     await tx.insert(auditEvents).values({
       workspaceId: actor.workspaceId,
@@ -11760,7 +12278,7 @@ async function applyOperation(opts: {
       resourceType: 'task',
       resourceId: before.id,
       before,
-      after
+      after: finalAfter
     });
 
     await tx.insert(outboxEvents).values({
@@ -11768,8 +12286,34 @@ async function applyOperation(opts: {
       eventType: 'task.updated',
       aggregateType: 'task',
       aggregateId: before.id,
-      payload: { task: after, changeset_id: changesetId, actor }
+      payload: { task: finalAfter, changeset_id: changesetId, actor }
     });
+
+    if (finalAfter && Object.prototype.hasOwnProperty.call(op.patch as any, 'notifyUserId')) {
+      const previousNotifyUserId = before.notifyUserId ?? null;
+      const nextNotifyUserId = finalAfter.notifyUserId ?? null;
+      if (nextNotifyUserId && nextNotifyUserId !== previousNotifyUserId && nextNotifyUserId !== finalAfter.assigneeUserId) {
+        const notif = await upsertNotificationByDedupeKey({
+          tx,
+          workspaceId: actor.workspaceId,
+          userId: nextNotifyUserId,
+          type: 'task.notify',
+          resourceType: 'task',
+          resourceId: finalAfter.id,
+          dedupeKey: `task.notify:${finalAfter.id}:v${finalAfter.version}:${nextNotifyUserId}:update`,
+          payload: {
+            task_id: finalAfter.id,
+            task_title: finalAfter.title,
+            notify_user_id: nextNotifyUserId,
+            actor_user_id: actor.actorType === 'human' ? actor.actorId : null,
+            source: 'task.update'
+          }
+        });
+        if (notif) {
+          await emitNotificationCreatedOutbox({ tx, workspaceId: actor.workspaceId, notification: notif, actor });
+        }
+      }
+    }
 
     if (Object.prototype.hasOwnProperty.call(op.patch as any, 'assigneeAgentId')) {
       const assigneeAgentId = (op.patch as any).assigneeAgentId as string | null | undefined;
@@ -11781,14 +12325,14 @@ async function applyOperation(opts: {
         payload: {
           task_id: before.id,
           assignee_agent_id: assigneeAgentId ?? null,
-          task: after,
+          task: finalAfter,
           changeset_id: changesetId,
           actor
         }
       });
 
       const previousAgentId = before.assigneeAgentId ?? null;
-      const nextAgentId = after?.assigneeAgentId ?? null;
+      const nextAgentId = finalAfter?.assigneeAgentId ?? null;
       if (previousAgentId !== nextAgentId) {
         if (previousAgentId) {
           await tx
@@ -11808,13 +12352,13 @@ async function applyOperation(opts: {
           });
         }
 
-        if (nextAgentId && after) {
+        if (nextAgentId && finalAfter) {
           await tx
             .insert(agentTaskAssignments)
             .values({
               workspaceId: actor.workspaceId,
               agentId: nextAgentId,
-              taskId: after.id,
+              taskId: finalAfter.id,
               assignmentType: 'solo',
               state: 'pending'
             })
@@ -11831,13 +12375,13 @@ async function applyOperation(opts: {
           await notifyTaskAssigned({
             db: tx,
             agentId: nextAgentId,
-            taskId: after.id,
+            taskId: finalAfter.id,
             task: {
-              title: after.title,
-              description: after.description,
-              priority: typeof after.priority === 'number' ? after.priority : 0,
-              dueAt: after.dueAt ? after.dueAt.toISOString() : null,
-              status: after.status
+              title: finalAfter.title,
+              description: finalAfter.description,
+              priority: typeof finalAfter.priority === 'number' ? finalAfter.priority : 0,
+              dueAt: finalAfter.dueAt ? finalAfter.dueAt.toISOString() : null,
+              status: finalAfter.status
             },
             assignmentType: 'solo'
           });
@@ -11847,7 +12391,7 @@ async function applyOperation(opts: {
 
     // Dependency un/block notifications (derived): when a blocker task changes status, dependents may unblock.
     const statusTouched = Object.prototype.hasOwnProperty.call(op.patch as any, 'status');
-    if (statusTouched && String(before.status) !== String(after?.status)) {
+    if (statusTouched && String(before.status) !== String(finalAfter?.status)) {
       const deps = await tx
         .select({ blockedTaskId: taskDependencies.blockedTaskId })
         .from(taskDependencies)
@@ -11874,7 +12418,7 @@ async function applyOperation(opts: {
           });
 
         const wasBlocked = isBlockedWith(String(before.status));
-        const nowBlocked = isBlockedWith(String(after?.status ?? before.status));
+        const nowBlocked = isBlockedWith(String(finalAfter?.status ?? before.status));
         if (wasBlocked === nowBlocked) continue;
 
         await tx.insert(outboxEvents).values({
@@ -11890,7 +12434,7 @@ async function applyOperation(opts: {
     // Relative-due reminders should follow dueAt changes (TickTick semantics).
     if (dueTouched) {
       const beforeDueMs = before.dueAt ? new Date(before.dueAt as any).getTime() : null;
-      const afterDueMs = after?.dueAt ? new Date(after.dueAt as any).getTime() : null;
+      const afterDueMs = finalAfter?.dueAt ? new Date(finalAfter.dueAt as any).getTime() : null;
       const changed = beforeDueMs !== afterDueMs;
 
       if (changed) {
@@ -11912,7 +12456,7 @@ async function applyOperation(opts: {
           const now = new Date();
 
           // If the task no longer has a dueAt, relative reminders can't be computed; cancel them.
-          if (!after?.dueAt) {
+          if (!finalAfter?.dueAt) {
             const [rAfter] = await tx
               .update(reminders)
               .set({ status: 'canceled', updatedAt: now })
@@ -11945,7 +12489,7 @@ async function applyOperation(opts: {
           }
 
           const off = typeof r.offsetMinutes === 'number' ? r.offsetMinutes : 0;
-          const newRemindAt = new Date(new Date(after.dueAt as any).getTime() - off * 60 * 1000);
+          const newRemindAt = new Date(new Date(finalAfter.dueAt as any).getTime() - off * 60 * 1000);
           const tzid = r.tzid ?? null;
           const newKey = `reminder:${before.id}:relative_due:${newRemindAt.toISOString()}:${off}:${tzid ?? ''}`;
 
@@ -12078,6 +12622,27 @@ async function applyOperation(opts: {
       payload: { task_id: before.id, assignee_user_id: op.userId, changeset_id: changesetId, actor }
     });
 
+    if (op.userId) {
+      const notif = await upsertNotificationByDedupeKey({
+        tx,
+        workspaceId: actor.workspaceId,
+        userId: op.userId,
+        type: 'task.assigned',
+        resourceType: 'task',
+        resourceId: before.id,
+        dedupeKey: `task.assigned:${before.id}:v${after.version}:${op.userId}`,
+        payload: {
+          task_id: before.id,
+          task_title: after.title,
+          assignee_user_id: op.userId,
+          assigner_user_id: actor.actorType === 'human' ? actor.actorId : null
+        }
+      });
+      if (notif) {
+        await emitNotificationCreatedOutbox({ tx, workspaceId: actor.workspaceId, notification: notif, actor });
+      }
+    }
+
     if (previousAgentId && op.userId) {
       await tx.insert(outboxEvents).values({
         workspaceId: actor.workspaceId,
@@ -12161,6 +12726,28 @@ async function applyOperation(opts: {
       aggregateId: task.id,
       payload: { task_id: task.id, user_id: op.userId, changeset_id: changesetId, actor }
     });
+
+    if (op.type === 'task.watcher.add' && !before) {
+      const notif = await upsertNotificationByDedupeKey({
+        tx,
+        workspaceId: actor.workspaceId,
+        userId: op.userId,
+        type: 'task.watcher.added',
+        resourceType: 'task',
+        resourceId: task.id,
+        dedupeKey: `task.watcher.added:${task.id}:${op.userId}`,
+        payload: {
+          task_id: task.id,
+          task_title: (task as any).title,
+          watcher_user_id: op.userId,
+          actor_user_id: actor.actorType === 'human' ? actor.actorId : null,
+          source: 'task.watcher.add'
+        }
+      });
+      if (notif) {
+        await emitNotificationCreatedOutbox({ tx, workspaceId: actor.workspaceId, notification: notif, actor });
+      }
+    }
 
     return;
   }
@@ -14095,7 +14682,7 @@ async function applyOperation(opts: {
     if (actor.actorType !== 'human') {
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Only human can hard delete tasks (MVP)' });
     }
-    requireWorkspaceRoleAtLeast(actor, 'manager');
+    requireWorkspaceRoleAtLeast(actor, 'boss');
 
     const [before] = await tx
       .select()

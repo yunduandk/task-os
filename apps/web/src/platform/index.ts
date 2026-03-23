@@ -18,8 +18,14 @@ export interface Platform {
   /** Clear auth token */
   clearToken(): Promise<void>;
 
-  /** Send a native notification */
-  notify(title: string, body: string): Promise<void>;
+  /** Send a native notification; returns whether a native/system notification was sent */
+  notify(title: string, body: string, opts?: { sound?: boolean }): Promise<boolean>;
+
+  /** Ensure notification permission is requested/available */
+  requestNotificationPermission(): Promise<'granted' | 'denied' | 'default' | 'unsupported'>;
+
+  /** Open the OS notification settings for this app when supported */
+  openNotificationSettings(): Promise<void>;
 }
 
 /** Runtime detection: Tauri injects window.__TAURI__ */

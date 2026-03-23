@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/nicholasgasior/tauri-config-schema/refs/heads/main/schema.json",
   "productName": "Task OS",
   "version": "0.1.0",
-  "identifier": "com.taskos.desktop",
+  "identifier": "com.taskos.desktop2",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:5173"

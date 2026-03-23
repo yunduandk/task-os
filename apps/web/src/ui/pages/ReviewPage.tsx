@@ -15,11 +15,6 @@ function normalizeRole(raw: any): string {
   return v;
 }
 
-function isManagerLikeRole(raw: any): boolean {
-  const role = normalizeRole(raw);
-  return role === 'boss' || role === 'manager';
-}
-
 function isBossLikeRole(raw: any): boolean {
   const role = normalizeRole(raw);
   return role === 'boss';
@@ -108,8 +103,7 @@ export function ReviewPage(props: ReviewPageProps) {
       const nextLists = listsRes.lists ?? [];
       setLists(nextLists);
 
-      const canLoadDirect = isManagerLikeRole(actor?.role);
-      if (canLoadDirect && actor?.actorId) {
+      if (actor?.actorId) {
         setDirectManageLoading(true);
         try {
           const memberships = await Promise.all(
@@ -209,9 +203,9 @@ export function ReviewPage(props: ReviewPageProps) {
   }, [tasks, me, rangeMeta]);
 
   const managerPanel = useMemo(() => {
-    const canView = isManagerLikeRole(me?.role);
-    if (!canView) return { canView: false, isBoss: false, rows: [] as any[], summary: { totalCompleted: 0, periodCompleted: 0, avgPerDay: '0.0', overdueCount: 0 } };
     const isBoss = isBossLikeRole(me?.role);
+    const canView = isBoss || directManagedListIds.size > 0;
+    if (!canView) return { canView: false, isBoss: false, rows: [] as any[], summary: { totalCompleted: 0, periodCompleted: 0, avgPerDay: '0.0', overdueCount: 0 } };
 
     const visibleLists = (lists ?? []).filter((l) => !l.status || l.status === 'active' || l.status === 'completed');
     const filteredLists = isBoss

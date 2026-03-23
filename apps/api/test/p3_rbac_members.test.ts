@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 import { Client } from 'pg';
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 
 import { createDb } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrator.js';
@@ -148,6 +149,53 @@ describe('P3 RBAC + workspace members (integration)', () => {
     expect((res.body.members ?? []).some((m: any) => m.user?.email === email && m.role === 'member')).toBe(true);
   });
 
+  it('workspace.member.add updates display name for an existing user', async () => {
+    const email = `existing_${Math.random().toString(16).slice(2)}@example.com`;
+    const existingUser = (await db!
+      .insert(users)
+      .values({ email, displayName: 'old-name', createdAt: new Date() })
+      .returning())[0]!;
+
+    const propose = await request(baseUrl)
+      .post('/changesets:propose')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({
+        idempotency_key: `m_existing_${Math.random().toString(16).slice(2)}`,
+        operations: [
+          {
+            type: 'workspace.member.add',
+            member: {
+              email,
+              displayName: '备注成员',
+              feishuOpenId: `ou_${Math.random().toString(16).slice(2)}`,
+              role: 'employee'
+            }
+          }
+        ]
+      })
+      .expect(201);
+
+    expect(propose.body.changeset.policyDecision).toBe('ALLOW');
+
+    await request(baseUrl)
+      .post(`/changesets/${propose.body.changeset.id}/apply`)
+      .set('authorization', `Bearer ${ownerToken}`)
+      .send({})
+      .expect(200);
+
+    const [updatedUser] = await db!.select().from(users).where(eq(users.id, existingUser.id)).limit(1);
+    expect(updatedUser?.displayName).toBe('备注成员');
+
+    const res = await request(baseUrl)
+      .get('/workspace/members?limit=200')
+      .set('authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
+    const member = (res.body.members ?? []).find((m: any) => m.user?.id === existingUser.id);
+    expect(member?.user?.displayName).toBe('备注成员');
+    expect(member?.role).toBe('employee');
+  });
+
   it('admin member management proposals require approval (MVP policy)', async () => {
     const email = `needappr_${Math.random().toString(16).slice(2)}@example.com`;
     const propose = await request(baseUrl)
@@ -162,4 +210,3 @@ describe('P3 RBAC + workspace members (integration)', () => {
     expect(propose.body.changeset.policyDecision).toBe('REQUIRE_APPROVAL');
   });
 });
-

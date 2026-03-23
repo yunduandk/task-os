@@ -4,20 +4,34 @@ import { api, auth, createEventSource, getApiBase, getToken, setToken } from '..
 import { localfirst } from '../localfirst/localfirst';
 import { useToasts, Toast } from '../hooks/useToasts';
 import { LoginPage } from '../components/LoginPage';
-import { isDesktop as isDesktopRuntime } from '../platform';
+import { TaskComposer } from '../components/TaskComposer';
+import { getPlatform, isDesktop as isDesktopRuntime } from '../platform';
 import { ReviewPage } from './pages/ReviewPage';
 import { AgentCollaborationPage } from './pages/AgentCollaborationPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { Inspector } from './inspectors/Inspector';
 import { ListsPage } from './pages/ListsPage';
-import { TodayPage } from './pages/TodayPage';
 import { UpcomingPage } from './pages/UpcomingPage';
+import { taskDisplayTitle } from './taskBrief';
+import { AppTheme, applyTheme, getSavedTheme, persistTheme } from './theme';
 import {
+  checkDesktopNotificationAlerts,
   checkDesktopFocusSessionAlerts,
   handleDesktopServerEventAlert,
-  installDesktopAlertAudioUnlock
+  installDesktopAlertAudioUnlock,
+  tickDesktopRemindersIfNeeded
 } from '../desktop/alerts';
+
+function memberPrimaryName(member: any) {
+  return member?.displayName?.trim() || member?.user?.displayName || member?.user?.email || '未命名成员';
+}
+
+type DesktopAlertCard = {
+  id: string;
+  title: string;
+  body: string;
+};
 
 export default function App() {
   const nav = useNavigate();
@@ -27,6 +41,8 @@ export default function App() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentWorkspaceId, setCurrentWorkspaceId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<AppTheme>(() => getSavedTheme());
 
   const [token, setTokenState] = useState(getToken());
   const [lfEnabled, setLfEnabled] = useState<boolean>(true);
@@ -39,6 +55,7 @@ export default function App() {
   const hasInitializedList = useRef(false);
   const sseStopRef = useRef<(() => void) | null>(null);
   const [selected, setSelected] = useState<any>(null);
+  const inspectorRef = useRef<HTMLElement | null>(null);
   const [approvalsBadge, setApprovalsBadge] = useState<number>(0);
   const [smartVis, setSmartVis] = useState<{ showCompleted: boolean; showTrash: boolean }>({
     showCompleted: true,
@@ -47,6 +64,10 @@ export default function App() {
   const [newListName, setNewListName] = useState('');
   const [lastEvent, setLastEvent] = useState<{ id: number; type: string; data: any } | null>(null);
   const [settingsTabState, setSettingsTabState] = useState<string>('account');
+  const [desktopAlertCards, setDesktopAlertCards] = useState<DesktopAlertCard[]>([]);
+  const [globalComposerOpen, setGlobalComposerOpen] = useState(false);
+  const [globalComposerMembers, setGlobalComposerMembers] = useState<any[]>([]);
+  const [globalComposerAgents, setGlobalComposerAgents] = useState<any[]>([]);
 
   // Smart filter state: which smart list filter is active
   const [smartFilter, setSmartFilter] = useState<'all' | 'incomplete' | 'today' | 'tomorrow' | 'next7'>('all');
@@ -64,6 +85,7 @@ export default function App() {
     top: 0
   });
   const startupCheckedRef = useRef(false);
+  const desktopNotificationPermissionCheckedRef = useRef(false);
   const connectivityWarnedRef = useRef(false);
   const tokenInvalidWarnedRef = useRef(false);
   const uiRefreshInFlightRef = useRef(false);
@@ -74,6 +96,151 @@ export default function App() {
   useEffect(() => {
     installDesktopAlertAudioUnlock();
   }, []);
+
+  useEffect(() => {
+    if (checkingAuth || !isAuthenticated || !isDesktopRuntime() || desktopNotificationPermissionCheckedRef.current) {
+      return;
+    }
+    desktopNotificationPermissionCheckedRef.current = true;
+
+    (async () => {
+      try {
+        const platform = await getPlatform();
+        const permission = await platform.requestNotificationPermission();
+        if (permission === 'granted' || permission === 'unsupported') return;
+        push({ kind: 'warn', message: '请在系统设置中允许 Task OS 通知，否则不会显示系统卡片。' });
+        await platform.openNotificationSettings();
+      } catch {
+        // ignore
+      }
+    })();
+  }, [checkingAuth, isAuthenticated, push]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ title?: string; body?: string }>).detail;
+      const title = String(detail?.title ?? '').trim();
+      const body = String(detail?.body ?? '').trim();
+      const message = [title, body].filter(Boolean).join(' · ');
+      if (!message) return;
+      push({ kind: 'warn', message });
+      const cardId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setDesktopAlertCards((prev) => [...prev.slice(-2), { id: cardId, title: title || '新通知', body }]);
+      window.setTimeout(() => {
+        setDesktopAlertCards((prev) => prev.filter((item) => item.id !== cardId));
+      }, 8000);
+    };
+
+    window.addEventListener('taskos:desktop-alert', handler as EventListener);
+    return () => {
+      window.removeEventListener('taskos:desktop-alert', handler as EventListener);
+    };
+  }, [push]);
+
+  useEffect(() => {
+    applyTheme(theme);
+    persistTheme(theme);
+  }, [theme]);
+
+  async function openGlobalTaskComposer() {
+    try {
+      const [membersData, agentsData] = await Promise.all([
+        api.workspaceMembers(200).catch(() => ({ members: [] as any[] })),
+        api.agents?.({ status: 'active' }).catch(() => ({ agents: [] as any[] }))
+      ]);
+      setGlobalComposerMembers(membersData?.members ?? []);
+      setGlobalComposerAgents(agentsData?.agents ?? []);
+      setGlobalComposerOpen(true);
+    } catch (e: any) {
+      push({ kind: 'error', message: e?.error?.message ?? '打开快速创建失败' });
+    }
+  }
+
+  async function submitGlobalTask(taskData: any) {
+    const idem = `ui_global_task_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    const { changeset } = await api.propose({
+      idempotency_key: idem,
+      operations: [
+        {
+          type: 'task.create',
+          task: {
+            title: taskData.title,
+            description: taskData.description,
+            listId: taskData.listId ?? selectedListId ?? inboxListId ?? lists?.[0]?.id ?? null,
+            dueAt: taskData.dueAt,
+            priority: taskData.priority,
+            assigneeUserId: taskData.assigneeUserId,
+            notifyUserId: taskData.notifyUserId,
+            agentAssignment: taskData.agentAssignment,
+            rrule: taskData.rrule,
+            sourceType: taskData.sourceType,
+            sourceRef: taskData.sourceRef
+          }
+        }
+      ]
+    });
+
+    if (changeset.policyDecision === 'ALLOW') {
+      await api.apply(changeset.id);
+      if (taskData.remindOffsetMinutes != null && taskData.dueAt) {
+        try {
+          const recent = await api.tasks({
+            list_id: taskData.listId ?? selectedListId ?? inboxListId ?? lists?.[0]?.id ?? null,
+            q: taskData.title,
+            limit: 20
+          });
+          const createdTask = (recent.tasks ?? [])
+            .filter((task: any) =>
+              !task.deletedAt &&
+              String(task.title ?? '').trim() === String(taskData.title ?? '').trim() &&
+              String(task.dueAt ?? '') === String(taskData.dueAt ?? '')
+            )
+            .sort((a: any, b: any) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())[0];
+
+          if (createdTask?.id) {
+            const reminderIdem = `ui_global_reminder_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+            const reminderProposal = await api.propose({
+              idempotency_key: reminderIdem,
+              operations: [{
+                type: 'reminder.create',
+                taskId: createdTask.id,
+                kind: 'relative_due',
+                offsetMinutes: Number(taskData.remindOffsetMinutes),
+                tzid: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+              }]
+            });
+            if (reminderProposal.changeset?.policyDecision === 'ALLOW') {
+              await api.apply(reminderProposal.changeset.id);
+            }
+          }
+        } catch {
+          // ignore reminder follow-up failures
+        }
+      }
+      push({ kind: 'ok', message: '任务已创建' });
+      setGlobalComposerOpen(false);
+      return;
+    }
+    if (changeset.policyDecision === 'REQUIRE_APPROVAL') {
+      push({ kind: 'warn', message: '创建任务需要审批' });
+      setGlobalComposerOpen(false);
+      return;
+    }
+    push({ kind: 'error', message: '创建任务被策略拒绝' });
+  }
+
+  useEffect(() => {
+    const openComposer = () => {
+      openGlobalTaskComposer().catch(() => {});
+    };
+
+    window.addEventListener('tray-add-task', openComposer as EventListener);
+    window.addEventListener('global-quick-add', openComposer as EventListener);
+    return () => {
+      window.removeEventListener('tray-add-task', openComposer as EventListener);
+      window.removeEventListener('global-quick-add', openComposer as EventListener);
+    };
+  }, [lists, selectedListId, inboxListId, currentUserId]);
 
   // Check auth status on mount
   useEffect(() => {
@@ -120,6 +287,7 @@ export default function App() {
         if (result?.actor) {
           setIsAuthenticated(true);
           setCurrentUserId(result.actor.actorId ?? null);
+          setCurrentWorkspaceId(result.actor.workspaceId ?? null);
           if (desktop) {
             setTokenState(getToken() || '');
           } else {
@@ -133,6 +301,7 @@ export default function App() {
         } else {
           setIsAuthenticated(false);
           setCurrentUserId(null);
+          setCurrentWorkspaceId(null);
           // Desktop: token exists but me() failed means token is invalid.
           if (desktop && localToken && localToken !== 'cookie-auth') {
             desktopTokenInvalid = true;
@@ -148,6 +317,7 @@ export default function App() {
       } catch {
         setIsAuthenticated(false);
         setCurrentUserId(null);
+        setCurrentWorkspaceId(null);
       } finally {
         if (desktopTokenInvalid && !tokenInvalidWarnedRef.current) {
           tokenInvalidWarnedRef.current = true;
@@ -167,6 +337,7 @@ export default function App() {
       const result = await auth.me();
       if (result?.actor) {
         setCurrentUserId(result.actor.actorId ?? null);
+        setCurrentWorkspaceId(result.actor.workspaceId ?? null);
         if (isDesktopRuntime()) {
           setTokenState(getToken() || '');
         } else {
@@ -378,6 +549,34 @@ export default function App() {
     refreshLfBadges().catch(() => {});
   }, [isAuthenticated]);
 
+  async function handleWorkspaceSwitched(payload: {
+    actor: { workspaceId: string; actorType: string; actorId: string; scopes: string[]; role?: 'boss' | 'employee' };
+    workspace: { id: string; name: string };
+  }) {
+    setCurrentUserId(payload.actor.actorId ?? null);
+    setCurrentWorkspaceId(payload.actor.workspaceId ?? null);
+    setSelected(null);
+    setLists([]);
+    setInboxListId(null);
+    setSelectedListId(null);
+    hasInitializedList.current = false;
+    if (lfEnabled) {
+      await localfirst.open();
+      await Promise.allSettled([
+        localfirst.entitiesClearType('list'),
+        localfirst.entitiesClearType('task'),
+        localfirst.entitiesClearType('time_block'),
+        localfirst.kvSet('sync_cursor', 0)
+      ]);
+    }
+    nav('/lists');
+    await Promise.allSettled([
+      refreshLists(),
+      refreshApprovalsBadge(),
+      refreshSmartVisibility()
+    ]);
+  }
+
   useEffect(() => {
     return () => {
       if (uiRefreshTimerRef.current !== null) {
@@ -461,7 +660,7 @@ export default function App() {
     const fromSearch = new URLSearchParams(location.search).get('tab');
     const raw = fromSearch || location.hash.slice(1) || 'account';
     const mapped = raw === 'localfirst' || raw === 'sync' ? 'import' : raw;
-    const allowed = ['account', 'spaces', 'members', 'blocks', 'ai', 'notifications', 'import'];
+    const allowed = ['account', 'appearance', 'spaces', 'members', 'blocks', 'ai', 'notifications', 'import'];
     setSettingsTabState(allowed.includes(mapped) ? mapped : 'account');
   }, [currentPath, location.search, location.hash]);
 
@@ -475,10 +674,14 @@ export default function App() {
   useEffect(() => {
     if (!isAuthenticated || !isDesktopRuntime()) return;
 
+    tickDesktopRemindersIfNeeded().catch(() => {});
+    checkDesktopNotificationAlerts().catch(() => {});
     checkDesktopFocusSessionAlerts().catch(() => {});
     const timer = window.setInterval(() => {
+      tickDesktopRemindersIfNeeded().catch(() => {});
+      checkDesktopNotificationAlerts().catch(() => {});
       checkDesktopFocusSessionAlerts().catch(() => {});
-    }, 15000);
+    }, 3000);
 
     return () => {
       window.clearInterval(timer);
@@ -501,6 +704,22 @@ export default function App() {
   useEffect(() => {
     setSelected(null);
   }, [currentPath]);
+
+  useEffect(() => {
+    if (!selected) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (inspectorRef.current?.contains(target)) return;
+      setSelected(null);
+    };
+
+    document.addEventListener('mousedown', handlePointerDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown, true);
+    };
+  }, [selected]);
 
   // 根据当前路由渲染对应的 Sidebar 内容
   function SidebarContent() {
@@ -548,7 +767,7 @@ export default function App() {
               setSelectedListId(null);
               nav('/lists');
             }}
-            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+            style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '12px' }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none">
               <circle cx="12" cy="12" r="8"/>
@@ -656,16 +875,23 @@ export default function App() {
                   }}
                   style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', cursor: 'pointer' }}
                 >
-                  <span style={{
-                    flex: 1,
-                    textAlign: 'left',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
-                  }}>
-                    {String(l.access ?? 'workspace') === 'restricted' ? `${l.name} [共享]` : l.name}
-                  </span>
-                  <div className="sideItemActions" style={{ display: 'flex', gap: '2px', opacity: 0.5 }}>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'nowrap' }}>
+                    <span style={{
+                      flex: 1,
+                      minWidth: 0,
+                      textAlign: 'left',
+                      whiteSpace: 'nowrap',
+                      lineHeight: 1.35
+                    }}>
+                      {l.name}
+                    </span>
+                    {String(l.access ?? 'workspace') === 'restricted' ? (
+                      <span style={{ padding: '1px 6px', borderRadius: '999px', background: 'rgba(245, 212, 106, 0.12)', border: '1px solid rgba(245, 212, 106, 0.22)', fontSize: '10px', flex: '0 0 auto' }}>
+                        共享
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="sideItemActions" style={{ display: 'flex', gap: '2px', opacity: 0.5, flex: '0 0 auto' }}>
                     <button
                       className="ghost"
                       style={{ padding: '2px 6px', fontSize: '12px', lineHeight: 1 }}
@@ -766,19 +992,40 @@ export default function App() {
       return null;
     }
 
-    // 今天页面 - 隐藏 Sidebar，全宽布局
-    if (currentPath === '/today') {
-      return null;
-    }
-
     // 审批页
     if (currentPath === '/approvals') {
+      const currentDecision = new URLSearchParams(location.search).get('decision') || 'pending';
+      const approvalTabs = [
+        { id: 'pending', label: '待审批' },
+        { id: 'approved', label: '已通过' },
+        { id: 'rejected', label: '已驳回' }
+      ];
       return (
         <aside className="sidebar">
           <div className="sidebarTitle">状态</div>
-          <button className="sideItem active">待审批</button>
-          <button className="sideItem">已通过</button>
-          <button className="sideItem">已驳回</button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {approvalTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={currentDecision === tab.id ? 'sideItem active' : 'sideItem'}
+                style={{
+                  marginBottom: 0,
+                  padding: '12px 16px',
+                  minHeight: '44px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  position: 'relative',
+                  zIndex: 1,
+                  pointerEvents: 'auto'
+                }}
+                onMouseDown={() => nav(`/approvals?decision=${tab.id}`)}
+                onClick={() => nav(`/approvals?decision=${tab.id}`)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </aside>
       );
     }
@@ -787,6 +1034,7 @@ export default function App() {
     if (currentPath === '/settings') {
       const tabs = [
         { id: 'account', label: '账号' },
+        { id: 'appearance', label: '外观' },
         { id: 'spaces', label: '空间' },
         { id: 'members', label: '成员' },
         { id: 'blocks', label: '区块权限' },
@@ -904,7 +1152,7 @@ export default function App() {
   }
 
   // 全宽页面路径（无 Sidebar）
-  const fullWidthPaths = ['/calendar', '/today', '/agent-runs', '/focus', '/quadrant'];
+  const fullWidthPaths = ['/calendar', '/agent-runs', '/focus', '/quadrant'];
   const isFullWidth = fullWidthPaths.includes(currentPath);
 
   return (
@@ -933,11 +1181,11 @@ export default function App() {
         style={{
           gridTemplateColumns: selected
             ? (isFullWidth
-                ? '56px 1fr 360px'  // 有选中：Rail + Canvas + Inspector
-                : '56px 240px 1fr 360px')  // 有选中：Rail + Sidebar + Canvas + Inspector
+                ? 'var(--layout-rail-width) minmax(0, 1fr) var(--layout-inspector-width)'
+                : 'var(--layout-rail-width) var(--layout-sidebar-width) minmax(0, 1fr) var(--layout-inspector-width)')
             : (isFullWidth
-                ? '56px 1fr'  // 无选中：Rail + 全宽 Canvas
-                : '56px 240px 1fr')  // 无选中：Rail + Sidebar + 全宽 Canvas
+                ? 'var(--layout-rail-width) minmax(0, 1fr)'
+                : 'var(--layout-rail-width) var(--layout-sidebar-width) minmax(0, 1fr)')
         }}
       >
         <nav className="rail">
@@ -964,18 +1212,6 @@ export default function App() {
                 <line x1="8" y1="18" x2="21" y2="18"/>
               </svg>
               <span>清单</span>
-            </NavLink>
-            <NavLink
-              to="/today"
-              className={({ isActive }) => (isActive ? 'nav active' : 'nav')}
-              onMouseEnter={(e) => setRailTooltip({ visible: true, text: '今天', top: e.currentTarget.getBoundingClientRect().top + e.currentTarget.getBoundingClientRect().height / 2 })}
-              onMouseLeave={() => setRailTooltip(prev => ({ ...prev, visible: false }))}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <circle cx="12" cy="12" r="10"/>
-                <path d="M12 6v6l4 2"/>
-              </svg>
-              <span>今天</span>
             </NavLink>
             <NavLink
               to="/calendar"
@@ -1095,7 +1331,16 @@ export default function App() {
 
         <SidebarContent />
 
-        <main className="canvas" style={isReviewRoute ? { overflow: 'hidden' } : undefined}>
+        <main
+          className="canvas"
+          style={
+            isReviewRoute
+              ? { overflow: 'hidden' }
+              : currentPath === '/lists'
+              ? { overflowY: 'auto', overflowX: 'hidden' }
+              : undefined
+          }
+        >
           {!isAuthenticated ? (
             <div className="empty">
               <h2>缺少 Token</h2>
@@ -1131,10 +1376,7 @@ export default function App() {
                 path="/all"
                 element={<AllPage onSelect={setSelected} toast={push} event={lastEvent} />}
               />
-	              <Route
-	                path="/today"
-	                element={<TodayPage onSelect={setSelected} toast={push} event={lastEvent} lfEnabled={lfEnabled} />}
-	              />
+              <Route path="/today" element={<Navigate to="/lists" replace />} />
 	              <Route
 	                path="/calendar"
 	                element={
@@ -1169,6 +1411,7 @@ export default function App() {
                     toast={push}
                     event={lastEvent}
                     lfEnabled={lfEnabled}
+                    currentUserId={currentUserId}
                   />
                 }
               />
@@ -1206,6 +1449,8 @@ export default function App() {
                     lfOnline={lfOnline}
                     pendingCount={pendingBadge}
                     conflictCount={conflictsBadge}
+                    theme={theme}
+                    onThemeChange={setTheme}
                     onToggleLocalFirst={(next) => {
                       setLfEnabled(next);
                       try {
@@ -1220,6 +1465,7 @@ export default function App() {
                       catchUpFromFeed().catch(() => {});
                       flushPending().catch(() => {});
                     }}
+                    onWorkspaceSwitched={handleWorkspaceSwitched}
                     onLogout={async () => {
                       sseStopRef.current?.();
                       localStorage.removeItem('task_os_token');
@@ -1240,16 +1486,37 @@ export default function App() {
         </main>
 
         {selected ? (
-          <aside className="inspector">
-            <Inspector selected={selected} lists={lists} onTaskUpdated={setSelected} />
+          <aside ref={inspectorRef} className="inspector">
+            <Inspector selected={selected} lists={lists} onTaskUpdated={setSelected} currentUserId={currentUserId} />
           </aside>
         ) : null}
       </div>
 
-      <div className="toasts">
+      <TaskComposer
+        isOpen={globalComposerOpen}
+        onClose={() => setGlobalComposerOpen(false)}
+        onSubmit={(taskData) => {
+          submitGlobalTask(taskData).catch((e) => push({ kind: 'error', message: e?.error?.message ?? '创建任务失败' }));
+        }}
+        lists={lists}
+        members={globalComposerMembers}
+        agents={globalComposerAgents}
+        defaultListId={selectedListId ?? inboxListId ?? lists?.[0]?.id ?? null}
+        currentUserId={currentUserId}
+      />
+
+      <div className="glassToasts">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
+          <div key={t.id} className={`glassToast ${t.kind}`}>
             {t.message}
+          </div>
+        ))}
+      </div>
+      <div className="desktopAlertCards" aria-live="polite">
+        {desktopAlertCards.map((card) => (
+          <div key={card.id} className="desktopAlertCard">
+            <div className="desktopAlertCardTitle">{card.title}</div>
+            {card.body ? <div className="desktopAlertCardBody">{card.body}</div> : null}
           </div>
         ))}
       </div>
@@ -1999,7 +2266,7 @@ function BoardPage(props: {
                   }}
                   onClick={() => props.onSelect(t)}
                 >
-                  <div className="boardTitle">{t.title}</div>
+                  <div className="boardTitle">{taskDisplayTitle(t)}</div>
                   <div className="boardMeta">
                     <span className="muted small">{t.dueAt ? new Date(t.dueAt).toLocaleDateString() : 'No due'}</span>
                     <span className="muted small">v{t.version}</span>
@@ -2261,26 +2528,78 @@ function NotificationsPage(props: {
   toast: (t: { kind: Toast['kind']; message: string }) => void;
   event: { id: number; type: string; data: any } | null;
 }) {
-  const [status, setStatus] = useState<'pending' | 'acked'>('pending');
+  const [status, setStatus] = useState<'all' | 'pending' | 'acked'>('all');
   const [items, setItems] = useState<any[]>([]);
+  const [ackingId, setAckingId] = useState<string | null>(null);
 
-  async function refresh() {
+  const sortNotifications = (notifications: any[]) =>
+    [...notifications].sort((a, b) => {
+      const aAcked = String(a?.status || 'pending') === 'acked';
+      const bAcked = String(b?.status || 'pending') === 'acked';
+      if (aAcked !== bAcked) return aAcked ? 1 : -1;
+      const aTime = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bTime = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return bTime - aTime;
+    });
+
+  async function refresh(opts?: { silent?: boolean }) {
     try {
-      const json = await api.notifications(status);
-      setItems(json.notifications ?? []);
+      const json = await api.notifications(status === 'all' ? undefined : status);
+      setItems(sortNotifications(json.notifications ?? []));
     } catch (e: any) {
-      props.toast({ kind: 'error', message: e?.error?.message ?? '加载通知失败' });
+      if (!opts?.silent) {
+        props.toast({ kind: 'error', message: e?.error?.message ?? '加载通知失败' });
+      }
+    }
+  }
+
+  async function ackNotification(notificationId: string) {
+    setAckingId(notificationId);
+    try {
+      const idem = `ui_notification_ack_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+      const { changeset } = await api.propose({
+        idempotency_key: idem,
+        operations: [{ type: 'notification.ack', notificationId }]
+      });
+      if (changeset?.policyDecision === 'ALLOW') {
+        await api.apply(changeset.id);
+        setItems((prev) =>
+          sortNotifications(
+            prev.map((item) =>
+              String(item?.id) === notificationId
+                ? {
+                    ...item,
+                    status: 'acked',
+                    ackedAt: new Date().toISOString()
+                  }
+                : item
+            )
+          )
+        );
+        if (status === 'pending') setStatus('all');
+        props.toast({ kind: 'ok', message: '已确认' });
+        return;
+      }
+      if (changeset?.policyDecision === 'REQUIRE_APPROVAL') {
+        props.toast({ kind: 'warn', message: '确认通知需要审批' });
+        return;
+      }
+      props.toast({ kind: 'error', message: '确认通知被策略拒绝' });
+    } catch (e: any) {
+      props.toast({ kind: 'error', message: e?.error?.message ?? '确认通知失败' });
+    } finally {
+      setAckingId(null);
     }
   }
 
   useEffect(() => {
-    refresh().catch(() => {});
+    refresh({ silent: true }).catch(() => {});
   }, [status]);
 
   useEffect(() => {
     if (!props.event) return;
     if (props.event.type.startsWith('notification.') || props.event.type.startsWith('reminder.')) {
-      refresh().catch(() => {});
+      refresh({ silent: true }).catch(() => {});
     }
   }, [props.event?.id]);
 
@@ -2288,6 +2607,11 @@ function NotificationsPage(props: {
     const map: Record<string, string> = {
       approval_decision: '审批结果',
       reminder: '到期提醒',
+      'task.assigned': '任务指派',
+      task_notify: '通知人提醒',
+      'task.notify': '通知人提醒',
+      task_watcher_added: '关注提醒',
+      'task.watcher.added': '关注提醒',
       task_completed: '任务完成',
       'task.completed': '任务完成',
       agent_failure: 'Agent 失败',
@@ -2300,6 +2624,31 @@ function NotificationsPage(props: {
     return map[kind] || kind;
   };
 
+  const notificationSummary = (item: any) => {
+    const payload = (item?.payload ?? {}) as Record<string, any>;
+    const title = String(payload.task_title || payload.title || '').trim();
+    if (title) return title;
+    if (String(item?.type || item?.kind || '') === 'approval_decision') {
+      return '审批结果已更新';
+    }
+    if (String(item?.type || item?.kind || '') === 'sync_failure') {
+      return '同步过程中出现异常';
+    }
+    if (String(item?.type || item?.kind || '') === 'workspace.invitation' || String(item?.type || item?.kind || '') === 'workspace_invitation') {
+      return '你收到一个新的空间邀请';
+    }
+    return '打开详情查看通知内容';
+  };
+
+  const notificationMeta = (item: any) => {
+    const payload = (item?.payload ?? {}) as Record<string, any>;
+    const parts: string[] = [];
+    if (payload.task_id) parts.push(`任务ID: ${String(payload.task_id)}`);
+    if (payload.approval_id) parts.push(`审批ID: ${String(payload.approval_id)}`);
+    if (payload.resource_id) parts.push(`资源ID: ${String(payload.resource_id)}`);
+    return parts.join(' · ');
+  };
+
   return (
     <div className="page">
       <div className="pageHeader">
@@ -2308,21 +2657,70 @@ function NotificationsPage(props: {
           <div className="muted">仅展示当前收件人的通知记录</div>
         </div>
         <div className="actions">
-          <select value={status} onChange={(e) => setStatus(e.target.value as 'pending' | 'acked')}>
+          <select value={status} onChange={(e) => setStatus(e.target.value as 'all' | 'pending' | 'acked')}>
+            <option value="all">全部</option>
             <option value="pending">待处理</option>
             <option value="acked">已确认</option>
           </select>
-          <button onClick={() => refresh().catch(() => {})}>刷新</button>
+          <button onClick={() => refresh({ silent: false }).catch(() => {})}>刷新</button>
         </div>
       </div>
 
       <div className="table">
         {items.map((x) => (
-          <div key={x.id} className="row">
-            <div className="title">{kindLabel(String(x.kind || x.type || 'notification'))}</div>
-            <div className="meta">{x.createdAt ? new Date(x.createdAt).toLocaleString() : '-'}</div>
-            <div className="meta">{x.status || status}</div>
-            <div className="meta">{x.id}</div>
+          <div
+            key={x.id}
+            style={{
+              padding: '18px 20px',
+              borderBottom: '1px solid var(--washi-dark)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: '16px',
+              flexWrap: 'wrap'
+            }}
+          >
+            <div style={{ flex: '1 1 560px', minWidth: 0 }}>
+              <div className="title" style={{ marginBottom: '6px', lineHeight: 1.35 }}>
+                {kindLabel(String(x.kind || x.type || 'notification'))}
+              </div>
+              <div className="muted" style={{ lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+                {notificationSummary(x)}
+              </div>
+              {notificationMeta(x) ? (
+                <div className="muted small" style={{ marginTop: '8px', overflowWrap: 'anywhere' }}>
+                  {notificationMeta(x)}
+                </div>
+              ) : null}
+            </div>
+
+            <div style={{ display: 'grid', gap: '8px', justifyItems: 'end', minWidth: '180px', flex: '0 0 auto' }}>
+              <div className="muted small">{x.createdAt ? new Date(x.createdAt).toLocaleString() : '-'}</div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <span
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    background: String(x.status || 'pending') === 'acked' ? 'var(--washi-dark)' : 'var(--kochiku)',
+                    color: 'white',
+                    fontSize: '12px'
+                  }}
+                >
+                  {String(x.status || 'pending') === 'acked' ? '已确认' : '待处理'}
+                </span>
+                {String(x.status || 'pending') !== 'acked' ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={ackingId === String(x.id)}
+                    onClick={() => ackNotification(String(x.id))}
+                    style={{ minWidth: '92px' }}
+                  >
+                    {ackingId === String(x.id) ? '确认中...' : '知道啦！'}
+                  </button>
+                ) : null}
+              </div>
+            </div>
           </div>
         ))}
         {items.length === 0 ? <div className="empty">暂无通知</div> : null}
@@ -2331,14 +2729,218 @@ function NotificationsPage(props: {
   );
 }
 
+function approvalDecisionLabel(decision?: string | null) {
+  if (decision === 'approved') return '已通过';
+  if (decision === 'rejected') return '已拒绝';
+  return '待审批';
+}
+
+function approvalRoleLabel(role?: string | null) {
+  if (role === 'boss') return 'BOSS';
+  if (role === 'employee') return '员工';
+  return role || '-';
+}
+
+function approvalValueText(value: any): string {
+  if (value == null) return '-';
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function approvalOperationTitle(op: any): string {
+  switch (String(op?.type || '')) {
+    case 'workspace.member.update_role':
+      return '成员身份切换';
+    case 'workspace.member.add':
+      return '新增成员';
+    case 'workspace.member.remove':
+      return '移除成员';
+    case 'list.create':
+      return '创建区块';
+    case 'list.update':
+      return '更新区块';
+    case 'list.delete':
+      return '删除区块';
+    case 'list.access.set':
+      return '修改区块访问权限';
+    case 'list.member.add':
+      return '添加区块成员';
+    case 'list.member.remove':
+      return '移除区块成员';
+    case 'task.create':
+      return '创建任务';
+    case 'task.update':
+      return '更新任务';
+    case 'task.soft_delete':
+      return '删除任务';
+    case 'task.delete':
+      return '删除任务';
+    case 'task.assign':
+      return '指派任务';
+    case 'task.comment.add':
+      return '新增评论';
+    case 'task.comment.remove':
+      return '删除评论';
+    case 'task.dependency.add':
+      return '新增依赖';
+    case 'task.dependency.remove':
+      return '移除依赖';
+    case 'task.watcher.add':
+      return '添加关注人';
+    case 'task.watcher.remove':
+      return '移除关注人';
+    case 'approval_settings.update':
+      return '修改审批设置';
+    default:
+      return String(op?.type || '待审批变更');
+  }
+}
+
+function approvalDisplayNameFromDiff(diffItem: any, fallbackId?: string | null) {
+  const candidates = [
+    diffItem?.before?.displayName,
+    diffItem?.after?.displayName,
+    diffItem?.before?.user?.displayName,
+    diffItem?.after?.user?.displayName,
+    diffItem?.before?.user?.email,
+    diffItem?.after?.user?.email,
+    fallbackId
+  ];
+  return candidates.find((v) => typeof v === 'string' && String(v).trim()) || '-';
+}
+
+function approvalTaskTitleFromDiff(diffItem: any, fallback?: string | null) {
+  const candidates = [
+    diffItem?.before?.title,
+    diffItem?.after?.title,
+    diffItem?.before?.briefTitle,
+    diffItem?.after?.briefTitle,
+    diffItem?.before?.brief_title,
+    diffItem?.after?.brief_title,
+    fallback
+  ];
+  return candidates.find((v) => typeof v === 'string' && String(v).trim()) || '未命名任务';
+}
+
+function approvalTaskListLabelFromDiff(diffItem: any, fallback?: string | null) {
+  const candidates = [
+    diffItem?.before?.listName,
+    diffItem?.after?.listName,
+    diffItem?.before?.list_name,
+    diffItem?.after?.list_name,
+    fallback
+  ];
+  return candidates.find((v) => typeof v === 'string' && String(v).trim()) || null;
+}
+
+function approvalOperationDetails(op: any, diffItem?: any): string[] {
+  const details: string[] = [];
+  switch (String(op?.type || '')) {
+    case 'workspace.member.update_role':
+      details.push(`${approvalDisplayNameFromDiff(diffItem, op.userId)} -> 切换为${approvalRoleLabel(op.role)}`);
+      if (diffItem?.before?.role) details.push(`当前身份：${approvalRoleLabel(diffItem.before.role)}`);
+      break;
+    case 'workspace.member.add':
+      details.push(`${op.member?.displayName || op.member?.email || '-'} -> 加入空间`);
+      details.push(`加入角色：${approvalRoleLabel(op.member?.role)}`);
+      break;
+    case 'workspace.member.remove':
+      details.push(`${approvalDisplayNameFromDiff(diffItem, op.userId)} -> 移出空间`);
+      break;
+    case 'list.create':
+      details.push(`区块名称：${op.list?.name || '-'}`);
+      break;
+    case 'list.update':
+      details.push(`区块 ID：${op.listId || '-'}`);
+      if (op.patch) details.push(`变更：${approvalValueText(op.patch)}`);
+      break;
+    case 'list.access.set':
+      details.push(`区块 ID：${op.listId || '-'}`);
+      details.push(`访问权限：${op.access === 'restricted' ? '受限' : '空间内可见'}`);
+      break;
+    case 'task.create':
+      details.push(`任务：${op.task?.title || approvalTaskTitleFromDiff(diffItem)}`);
+      if (op.task?.listId) details.push(`区块：${approvalTaskListLabelFromDiff(diffItem, op.task.listId) || op.task.listId}`);
+      break;
+    case 'task.update':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      if (op.patch) details.push(`变更：${approvalValueText(op.patch)}`);
+      break;
+    case 'task.soft_delete':
+    case 'task.delete':
+      details.push(`删除任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      if (approvalTaskListLabelFromDiff(diffItem)) details.push(`所在区块：${approvalTaskListLabelFromDiff(diffItem)}`);
+      break;
+    case 'task.assign':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      details.push(`指派给：${approvalDisplayNameFromDiff(diffItem, op.userId)}`);
+      break;
+    case 'task.comment.add':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      details.push(`评论：${String(op.body || '').trim() || '-'}`);
+      break;
+    case 'task.comment.remove':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      details.push('移除一条评论');
+      break;
+    case 'task.dependency.add':
+    case 'task.dependency.remove':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      details.push(`关联任务：${op.dependsOnTaskId || '-'}`);
+      break;
+    case 'task.watcher.add':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      details.push(`新增关注人：${approvalDisplayNameFromDiff(diffItem, op.userId)}`);
+      break;
+    case 'task.watcher.remove':
+      details.push(`任务：${approvalTaskTitleFromDiff(diffItem, op.taskId)}`);
+      details.push(`移除关注人：${approvalDisplayNameFromDiff(diffItem, op.userId)}`);
+      break;
+    default: {
+      const shallow = Object.entries(op || {})
+        .filter(([key]) => key !== 'type' && key !== 'expectedVersion')
+        .map(([key, value]) => `${key}：${approvalValueText(value)}`);
+      details.push(...shallow);
+      break;
+    }
+  }
+  return details;
+}
+
+function approvalCardTitle(operations: any[], diffItems: any[]): string {
+  if (!Array.isArray(operations) || operations.length === 0) return '待审批变更';
+  if (operations.length === 1) {
+    const op = operations[0];
+    const diffItem = diffItems[0] ?? null;
+    const details = approvalOperationDetails(op, diffItem);
+    return details[0] || approvalOperationTitle(op);
+  }
+  return `${operations.length} 项变更待审批`;
+}
+
 function ApprovalsPage(props: {
   onSelect: (x: any) => void;
   toast: (t: { kind: Toast['kind']; message: string }) => void;
   event: { id: number; type: string; data: any } | null;
 }) {
-  const [decision, setDecision] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const nav = useNavigate();
+  const location = useLocation();
+  const initialDecision = (() => {
+    const raw = new URLSearchParams(location.search).get('decision');
+    return raw === 'approved' || raw === 'rejected' ? raw : 'pending';
+  })();
+  const [decision, setDecision] = useState<'pending' | 'approved' | 'rejected'>(initialDecision);
   const [items, setItems] = useState<any[]>([]);
   const [actingId, setActingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const raw = new URLSearchParams(location.search).get('decision');
+    setDecision(raw === 'approved' || raw === 'rejected' ? raw : 'pending');
+  }, [location.search]);
 
   async function refresh() {
     try {
@@ -2382,7 +2984,10 @@ function ApprovalsPage(props: {
           <div className="muted">查看并处理待审批变更</div>
         </div>
         <div className="actions">
-          <select value={decision} onChange={(e) => setDecision(e.target.value as 'pending' | 'approved' | 'rejected')}>
+          <select
+            value={decision}
+            onChange={(e) => nav(`/approvals?decision=${e.target.value as 'pending' | 'approved' | 'rejected'}`)}
+          >
             <option value="pending">待审批</option>
             <option value="approved">已通过</option>
             <option value="rejected">已拒绝</option>
@@ -2392,27 +2997,103 @@ function ApprovalsPage(props: {
       </div>
 
       <div className="table">
-        {items.map((x) => (
-          <div key={x.id} className="row">
-            <div className="title">{x.reason || x.policyReason || '待审批变更'}</div>
-            <div className="meta">{x.decision || 'pending'}</div>
-            <div className="meta">{x.createdAt ? new Date(x.createdAt).toLocaleString() : '-'}</div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              {decision === 'pending' ? (
-                <>
-                  <button disabled={actingId === x.id} onClick={() => act('approve', x.id).catch(() => {})}>
-                    通过
-                  </button>
-                  <button disabled={actingId === x.id} onClick={() => act('reject', x.id).catch(() => {})}>
-                    拒绝
-                  </button>
-                </>
-              ) : (
-                <span className="muted small">{x.id}</span>
-              )}
+        {items.map((x) => {
+          const approval = x.approval ?? x;
+          const changeset = x.changeset ?? null;
+          const operations = Array.isArray(changeset?.operations) ? changeset.operations : [];
+          const diffItems = Array.isArray(changeset?.computedDiff?.items) ? changeset.computedDiff.items : [];
+          const detailTime = approval?.createdAt || changeset?.createdAt;
+          const title = approvalCardTitle(operations, diffItems);
+          return (
+            <div
+              key={approval.id}
+              style={{
+                padding: '18px 20px',
+                borderBottom: '1px solid var(--washi-dark)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px'
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: '16px',
+                  flexWrap: 'wrap'
+                }}
+              >
+                <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+                  <div className="title" style={{ marginBottom: '6px' }}>{title}</div>
+                  <div className="muted small" style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+                    <span>状态：{approvalDecisionLabel(approval?.decision)}</span>
+                    <span>发起方式：{changeset?.actorType === 'human' ? '人工发起' : changeset?.actorType || '-'}</span>
+                    <span>风险：{typeof changeset?.riskScore === 'number' ? changeset.riskScore : '-'}</span>
+                    <span>时间：{detailTime ? new Date(detailTime).toLocaleString() : '-'}</span>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      background: approval?.decision === 'approved' ? 'var(--accent)' : approval?.decision === 'rejected' ? 'var(--ink-ghost)' : 'var(--kochiku)',
+                      color: 'white',
+                      fontSize: '12px'
+                    }}
+                  >
+                    {approvalDecisionLabel(approval?.decision)}
+                  </span>
+                  {decision === 'pending' ? (
+                    <>
+                      <button disabled={actingId === approval.id} style={{ minWidth: '88px' }} onClick={() => act('approve', approval.id).catch(() => {})}>
+                        通过
+                      </button>
+                      <button disabled={actingId === approval.id} style={{ minWidth: '88px' }} onClick={() => act('reject', approval.id).catch(() => {})}>
+                        拒绝
+                      </button>
+                    </>
+                  ) : (
+                    <span className="muted small">{approval.id}</span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div className="meta" style={{ textAlign: 'left', marginBottom: '8px' }}>待审批详情变更</div>
+                {operations.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {operations.map((op: any, idx: number) => {
+                      const diffItem = diffItems[idx] ?? diffItems.find((item: any) => item?.opType === op?.type && String(item?.resourceId || '') === String(op?.userId || op?.listId || op?.taskId || ''));
+                      return (
+                      <div
+                        key={`${approval.id}-op-${idx}`}
+                        style={{
+                          padding: '12px 14px',
+                          background: 'var(--washi-aged)',
+                          borderLeft: '3px solid var(--kochiku)',
+                          borderRadius: '8px'
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, marginBottom: '6px', lineHeight: 1.5 }}>
+                          {idx + 1}. {approvalOperationTitle(op)}
+                        </div>
+                        <div className="muted small" style={{ display: 'grid', gap: '4px' }}>
+                          {approvalOperationDetails(op, diffItem).map((detail, detailIdx) => (
+                            <div key={detailIdx}>{detail}</div>
+                          ))}
+                        </div>
+                      </div>
+                    )})}
+                  </div>
+                ) : (
+                  <div className="muted small">暂无结构化变更详情</div>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         {items.length === 0 ? <div className="empty">暂无审批记录</div> : null}
       </div>
     </div>
@@ -2420,23 +3101,26 @@ function ApprovalsPage(props: {
 }
 
 function FocusPage(props: { toast: (t: { kind: Toast['kind']; message: string }) => void }) {
-  const [tasks, setTasks] = useState<any[]>([]);
+  const [activeSession, setActiveSession] = useState<any | null>(null);
+  const [workMinutes, setWorkMinutes] = useState<number>(() => {
+    if (typeof window === 'undefined') return 25;
+    const raw = Number(window.localStorage.getItem('taskos.focus.workMinutes') ?? '25');
+    return Number.isFinite(raw) && raw >= 1 && raw <= 180 ? raw : 25;
+  });
+  const [breakMinutes, setBreakMinutes] = useState<number>(() => {
+    if (typeof window === 'undefined') return 5;
+    const raw = Number(window.localStorage.getItem('taskos.focus.breakMinutes') ?? '5');
+    return Number.isFinite(raw) && raw >= 1 && raw <= 60 ? raw : 5;
+  });
+  const [nowMs, setNowMs] = useState<number>(Date.now());
+  const [acting, setActing] = useState<'start-focus' | 'start-break' | 'finish' | 'cancel' | null>(null);
+  const notifiedSessionRef = useRef<string | null>(null);
 
   async function refresh() {
     try {
-      const json = await api.tasks({ status: 'todo', limit: 200 });
-      const rows = (json.tasks ?? [])
-        .filter((t: any) => !t.deletedAt && t.status !== 'draft')
-        .sort((a: any, b: any) => {
-          const pa = Number.isFinite(a?.priority) ? Number(a.priority) : 0;
-          const pb = Number.isFinite(b?.priority) ? Number(b.priority) : 0;
-          if (pb !== pa) return pb - pa;
-          const da = a?.dueAt ? new Date(a.dueAt).getTime() : Number.POSITIVE_INFINITY;
-          const db = b?.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY;
-          return da - db;
-        })
-        .slice(0, 12);
-      setTasks(rows);
+      const sessionJson = await api.focusSessions({ status: 'running', limit: 20 }).catch(() => ({ focus_sessions: [] as any[] }));
+      const running = Array.isArray(sessionJson.focus_sessions) ? sessionJson.focus_sessions[0] ?? null : null;
+      setActiveSession(running);
     } catch (e: any) {
       props.toast({ kind: 'error', message: e?.error?.message ?? '加载专注任务失败' });
     }
@@ -2445,6 +3129,102 @@ function FocusPage(props: { toast: (t: { kind: Toast['kind']; message: string })
   useEffect(() => {
     refresh().catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem('taskos.focus.workMinutes', String(workMinutes));
+  }, [workMinutes]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem('taskos.focus.breakMinutes', String(breakMinutes));
+  }, [breakMinutes]);
+
+  const plannedSeconds = Number(activeSession?.plannedSeconds ?? workMinutes * 60);
+  const dueAtMs = activeSession
+    ? new Date(activeSession.startedAt).getTime() + Math.max(60, Number(activeSession.plannedSeconds ?? 0)) * 1000
+    : null;
+  const remainingSeconds = activeSession && dueAtMs
+    ? Math.max(0, Math.ceil((dueAtMs - nowMs) / 1000))
+    : workMinutes * 60;
+  const progress = activeSession && plannedSeconds > 0
+    ? Math.max(0, Math.min(1, (plannedSeconds - remainingSeconds) / plannedSeconds))
+    : 0;
+
+  useEffect(() => {
+    const sessionId = String(activeSession?.id ?? '');
+    if (!sessionId) {
+      notifiedSessionRef.current = null;
+      return;
+    }
+    if (remainingSeconds > 0 || notifiedSessionRef.current === sessionId) return;
+    notifiedSessionRef.current = sessionId;
+    props.toast({
+      kind: 'warn',
+      message: activeSession?.kind === 'break' ? '休息时间已结束' : '番茄钟已到点'
+    });
+  }, [activeSession, remainingSeconds, props]);
+
+  function formatClock(totalSeconds: number) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  async function applyFocusOperation(operation: any, nextActing: NonNullable<typeof acting>) {
+    setActing(nextActing);
+    try {
+      const { changeset } = await api.propose({
+        idempotency_key: `focus_${Date.now()}_${Math.random().toString(16).slice(2)}`,
+        operations: [operation]
+      });
+      await api.apply(changeset.id);
+      await refresh();
+    } finally {
+      setActing(null);
+    }
+  }
+
+  async function startSession(kind: 'pomodoro' | 'break') {
+    try {
+      await applyFocusOperation({
+        type: 'focus_session.start',
+        session: {
+          kind,
+          taskId: null,
+          title: kind === 'break' ? '休息时间' : '专注时间',
+          plannedSeconds: Math.max(1, kind === 'break' ? breakMinutes : workMinutes) * 60,
+          startedAt: new Date().toISOString()
+        }
+      }, kind === 'break' ? 'start-break' : 'start-focus');
+      props.toast({ kind: 'ok', message: kind === 'break' ? '已开始休息' : '已开始番茄钟' });
+    } catch (e: any) {
+      props.toast({ kind: 'error', message: e?.error?.message ?? '启动番茄钟失败' });
+    }
+  }
+
+  async function stopSession(type: 'focus_session.finish' | 'focus_session.cancel') {
+    if (!activeSession) return;
+    try {
+      await applyFocusOperation({
+        type,
+        sessionId: activeSession.id,
+        endedAt: new Date().toISOString(),
+        expectedVersion: typeof activeSession.version === 'number' ? activeSession.version : undefined
+      }, type === 'focus_session.finish' ? 'finish' : 'cancel');
+      props.toast({ kind: 'ok', message: type === 'focus_session.finish' ? '本次专注已完成' : '已取消当前专注' });
+    } catch (e: any) {
+      props.toast({ kind: 'error', message: e?.error?.message ?? '番茄钟操作失败' });
+    }
+  }
+
+  const circumference = 2 * Math.PI * 50;
+  const dashOffset = circumference * (1 - progress);
 
   return (
     <div className="page">
@@ -2456,16 +3236,97 @@ function FocusPage(props: { toast: (t: { kind: Toast['kind']; message: string })
         <button onClick={() => refresh().catch(() => {})}>刷新</button>
       </div>
 
-      <div className="table">
-        {tasks.map((t, idx) => (
-          <div key={t.id} className="row">
-            <div className="title">{idx + 1}. {t.title}</div>
-            <div className="meta">{typeof t.priority === 'number' ? `P${4 - t.priority}` : '-'}</div>
-            <div className="meta">{t.dueAt ? new Date(t.dueAt).toLocaleString() : '无截止日期'}</div>
-            <div className="meta">{t.estimatedMinutes ? `${t.estimatedMinutes}m` : '-'}</div>
+      <div className="focus-container">
+        <div className="time-settings">
+          <div className="time-setting">
+            <label>专注</label>
+            <input
+              type="number"
+              min={1}
+              max={180}
+              value={workMinutes}
+              disabled={Boolean(activeSession)}
+              onChange={(e) => setWorkMinutes(Math.max(1, Math.min(180, Number(e.target.value) || 25)))}
+            />
           </div>
-        ))}
-        {tasks.length === 0 ? <div className="empty">暂无可专注任务</div> : null}
+          <div className="time-setting">
+            <label>休息</label>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={breakMinutes}
+              disabled={Boolean(activeSession)}
+              onChange={(e) => setBreakMinutes(Math.max(1, Math.min(60, Number(e.target.value) || 5)))}
+            />
+          </div>
+        </div>
+
+        <div className={`apple-timer${activeSession ? ' running' : ''}`}>
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <g transform="translate(60 60)">
+              <circle cx="0" cy="0" r="50" stroke="var(--washi-dark)" fill="none" strokeWidth="4" />
+              <circle
+                className="apple-progress"
+                cx="0"
+                cy="0"
+                r="50"
+                stroke="var(--kochiku)"
+                fill="none"
+                strokeWidth="4"
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+                transform="rotate(-90)"
+              />
+            </g>
+          </svg>
+          <div className="timer-display">{formatClock(remainingSeconds)}</div>
+          <div className="timer-controls">
+            {activeSession ? (
+              <>
+                <button
+                  className="primary"
+                  disabled={acting !== null}
+                  onClick={() => stopSession('focus_session.finish').catch(() => {})}
+                  title="完成"
+                >
+                  ✓
+                </button>
+                <button
+                  disabled={acting !== null}
+                  onClick={() => stopSession('focus_session.cancel').catch(() => {})}
+                  title="取消"
+                >
+                  ×
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="primary"
+                  disabled={acting !== null}
+                  onClick={() => startSession('pomodoro').catch(() => {})}
+                  title="开始专注"
+                >
+                  ▶
+                </button>
+                <button
+                  disabled={acting !== null}
+                  onClick={() => startSession('break').catch(() => {})}
+                  title="开始休息"
+                >
+                  ☕
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="muted" style={{ marginTop: '16px', textAlign: 'center' }}>
+          {activeSession
+            ? `${activeSession.kind === 'break' ? '休息中' : '专注中'}：${activeSession.title || '未命名时段'}`
+            : '设置时长后即可开始专注或休息'}
+        </div>
       </div>
     </div>
   );
@@ -2476,11 +3337,23 @@ function QuadrantPage(props: {
   toast: (t: { kind: Toast['kind']; message: string }) => void;
 }) {
   const [tasks, setTasks] = useState<any[]>([]);
+  const [members, setMembers] = useState<any[]>([]);
+
+  function assigneeLabel(task: any) {
+    const assigneeUserId = task.assigneeUserId || task.assignee_user_id;
+    if (!assigneeUserId) return null;
+    const matchedMember = members.find((member: any) => member?.user?.id === assigneeUserId);
+    return matchedMember ? memberPrimaryName(matchedMember) : String(assigneeUserId);
+  }
 
   async function refresh() {
     try {
-      const json = await api.tasks({ status: 'todo', limit: 400 });
+      const [json, membersJson] = await Promise.all([
+        api.tasks({ status: 'todo', limit: 400 }),
+        api.workspaceMembers(200).catch(() => ({ members: [] as any[] }))
+      ]);
       setTasks((json.tasks ?? []).filter((t: any) => !t.deletedAt && t.status !== 'draft'));
+      setMembers(membersJson.members ?? []);
     } catch (e: any) {
       props.toast({ kind: 'error', message: e?.error?.message ?? '加载四象限失败' });
     }
@@ -2513,9 +3386,12 @@ function QuadrantPage(props: {
       <div className="boardColBody">
         {rows.map((t) => (
           <div key={t.id} className="boardCard" onClick={() => props.onSelect(t)}>
-            <div className="boardTitle">{t.title}</div>
+            <div className="boardTitle">{taskDisplayTitle(t)}</div>
             <div className="boardMeta">
-              <span className="muted small">{typeof t.priority === 'number' ? `P${4 - t.priority}` : '-'}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span className="muted small">{typeof t.priority === 'number' ? `P${4 - t.priority}` : '-'}</span>
+                {assigneeLabel(t) ? <span className="task-assignee-badge">{assigneeLabel(t)}</span> : null}
+              </div>
               <span className="muted small">{t.dueAt ? new Date(t.dueAt).toLocaleDateString() : '无截止日期'}</span>
             </div>
           </div>
@@ -2534,7 +3410,7 @@ function QuadrantPage(props: {
         </div>
         <button onClick={() => refresh().catch(() => {})}>刷新</button>
       </div>
-      <div className="boardGrid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+      <div className="boardGrid quadrantBoardGrid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
         {renderQuadrant('重要且紧急', quadrants.q1)}
         {renderQuadrant('重要不紧急', quadrants.q2)}
         {renderQuadrant('不重要但紧急', quadrants.q3)}

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import type { createDb } from '../db/client.js';
 import { ApiError } from './errors.js';
-import { authTokens, workspaceMembers } from '../db/schema.js';
+import { authTokens, workspaceMembers, workspaces } from '../db/schema.js';
 
 export type Actor = {
   workspaceId: string;
@@ -11,7 +11,7 @@ export type Actor = {
   actorId: string;
   scopes: string[];
   // Only for human/integration actors, derived from workspace membership.
-  role?: 'boss' | 'manager' | 'employee';
+  role?: 'boss' | 'employee';
 };
 
 export function sha256Hex(input: string) {
@@ -20,8 +20,7 @@ export function sha256Hex(input: string) {
 
 function roleRank(role: Actor['role'] | null | undefined) {
   if (role === 'employee') return 1;
-  if (role === 'manager') return 2;
-  if (role === 'boss') return 3;
+  if (role === 'boss') return 2;
   return -1;
 }
 
@@ -105,6 +104,20 @@ export async function requireActor(
       throw new ApiError({ code: 'FORBIDDEN', statusCode: 403, message: 'Not a workspace member' });
     }
     actor.role = (m.role as any) ?? 'member';
+
+    const [workspace] = await db
+      .select({ isPersonal: workspaces.isPersonal })
+      .from(workspaces)
+      .where(eq(workspaces.id, actor.workspaceId))
+      .limit(1);
+
+    if (workspace?.isPersonal && actor.role !== 'boss') {
+      throw new ApiError({
+        code: 'FORBIDDEN',
+        statusCode: 403,
+        message: 'Personal workspace is only accessible to its owner'
+      });
+    }
   }
 
   (req as any).actor = actor;
@@ -124,7 +137,7 @@ export function requireScope(actor: Actor, scope: string) {
   }
 
   if (scope === 'approve' && (actor.actorType === 'human' || actor.actorType === 'integration')) {
-    if (roleRank(actor.role) < roleRank('manager')) {
+    if (roleRank(actor.role) < roleRank('boss')) {
       throw new ApiError({
         code: 'FORBIDDEN',
         statusCode: 403,

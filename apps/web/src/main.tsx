@@ -2,9 +2,11 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, HashRouter } from 'react-router-dom';
 import App from './ui/App';
+import './ui/theme.css';
 import './ui/wabi-sabi.css';
 import { isDesktop } from './platform';
 import { loadDesktopToken } from './api/client';
+import { applyTheme, getSavedTheme } from './ui/theme';
 
 // Tauri WKWebView doesn't support pushState — use HashRouter for desktop
 const Router = isDesktop() ? HashRouter : BrowserRouter;
@@ -28,6 +30,7 @@ function setupLoadRecovery() {
 }
 
 async function bootstrap() {
+  applyTheme(getSavedTheme());
   setupLoadRecovery();
   await loadDesktopToken();
   ReactDOM.createRoot(document.getElementById('root')!).render(

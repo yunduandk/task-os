@@ -65,10 +65,9 @@ export const agentRunStatusEnum = pgEnum('agent_run_status', [
   'rolled_back'
 ]);
 
-// Workspace roles: boss (最高权限), manager (管理), employee (员工)
+// Workspace roles: boss (最高权限), employee (员工)
 export const workspaceRoleEnum = pgEnum('workspace_role', [
   'boss',     // BOSS: 创建区块, 邀请成员, 管理所有清单
-  'manager',  // 管理: 查看审批被授权区块
   'employee'  // 员工: 仅查看/修改指派给自己或自己创建的清单
 ]);
 
@@ -137,6 +136,7 @@ export const workspaceMembers = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    displayName: text('display_name'),
     role: workspaceRoleEnum('role').notNull().default('employee'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
   },
@@ -159,6 +159,7 @@ export const workspaceInvitations = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     inviteeEmail: text('invitee_email').notNull(),
+    inviteeDisplayName: text('invitee_display_name'),
     inviteeFeishuOpenId: text('invitee_feishu_open_id'),
     role: workspaceRoleEnum('role').notNull().default('employee'),
     status: invitationStatusEnum('status').notNull().default('pending'),
@@ -276,6 +277,7 @@ export const tasks = pgTable(
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     notifyUserId: uuid('notify_user_id').references(() => users.id, { onDelete: 'set null' }),
     title: text('title').notNull(),
+    briefTitle: text('brief_title'),
     description: text('description').notNull().default(''),
     status: taskStatusEnum('status').notNull().default('todo'),
     priority: integer('priority').notNull().default(0),
@@ -803,13 +805,13 @@ export type Operation =
         email: string;
         displayName?: string;
         feishuOpenId: string;
-        role: 'boss' | 'manager' | 'employee';
+        role: 'boss' | 'employee';
       };
     }
   | {
       type: 'workspace.member.update_role';
       userId: string;
-      role: 'boss' | 'manager' | 'employee';
+      role: 'boss' | 'employee';
     }
   | {
       type: 'workspace.member.remove';
@@ -826,7 +828,7 @@ export type Operation =
       type: 'workspace.invite';
       inviteeEmail: string;
       inviteeFeishuOpenId: string;
-      role: 'boss' | 'manager' | 'employee';
+      role: 'boss' | 'employee';
     }
   | {
       type: 'workspace.invitation.accept';
@@ -1240,7 +1242,7 @@ export type Operation =
   | {
       type: 'approval_settings.update';
       patch: Partial<{
-        approverRoles: Array<'boss' | 'manager' | 'employee'>;
+        approverRoles: Array<'boss' | 'employee'>;
         approverUserIds: string[]; // UUIDs
         allowSelfApprove: boolean;
         defaultTtlMinutes: number | null;
@@ -1412,9 +1414,9 @@ export const workspaceApprovalSettings = pgTable(
       .primaryKey()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     approverRoles: jsonb('approver_roles')
-      .$type<Array<'boss' | 'manager' | 'employee'>>()
+      .$type<Array<'boss' | 'employee'>>()
       .notNull()
-      .default(['manager', 'boss'] as any),
+      .default(['boss'] as any),
     approverUserIds: jsonb('approver_user_ids').$type<string[]>().notNull().default([]),
     allowSelfApprove: boolean('allow_self_approve').notNull().default(false),
     defaultTtlMinutes: integer('default_ttl_minutes'),

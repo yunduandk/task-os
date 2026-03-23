@@ -105,6 +105,26 @@ async function entitiesByType(type: string): Promise<any[]> {
   });
 }
 
+async function entitiesClearType(type: string): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction('entities', 'readwrite');
+    const s = t.objectStore('entities');
+    const idx = s.index('by_type');
+    const req = idx.openCursor(IDBKeyRange.only(type));
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+      s.delete((cursor.value as EntityRow).key);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error ?? new Error('idb clear by type failed'));
+  });
+}
+
 async function pendingAdd(entry: PendingRow): Promise<number> {
   const db = await openDb();
   const id = await tx<any>(db, 'pending', 'readwrite', (s) => s.add(entry as any));
@@ -279,6 +299,7 @@ export const localfirst = {
   entityPut,
   entityDelete,
   entitiesByType,
+  entitiesClearType,
   pendingAdd,
   pendingList,
   pendingDelete,
@@ -290,4 +311,3 @@ export const localfirst = {
   applyEventToEntityStore,
   applyOperationsLocally
 };
-

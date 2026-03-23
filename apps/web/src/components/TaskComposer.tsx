@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { api } from '../api/client';
 
 interface TaskComposerProps {
   isOpen: boolean;
@@ -8,11 +9,12 @@ interface TaskComposerProps {
   members?: any[];
   agents?: any[];
   defaultListId?: string | null;
+  currentUserId?: string | null;
 }
 
 export function TaskComposer(props: TaskComposerProps) {
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
+  const [availableLists, setAvailableLists] = useState<any[]>(props.lists ?? []);
+  const [draftText, setDraftText] = useState('');
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [dueTime, setDueTime] = useState<string>('');
   const [priority, setPriority] = useState<number>(0);
@@ -26,8 +28,8 @@ export function TaskComposer(props: TaskComposerProps) {
 
   useEffect(() => {
     if (props.isOpen) {
-      setTitle('');
-      setDescription('');
+      setAvailableLists(props.lists ?? []);
+      setDraftText('');
       setDueDate(null);
       setDueTime('');
       setPriority(0);
@@ -40,6 +42,21 @@ export function TaskComposer(props: TaskComposerProps) {
       setCurrentMonth(new Date());
     }
   }, [props.isOpen, props.defaultListId]);
+
+  useEffect(() => {
+    if (!props.isOpen) return;
+    let cancelled = false;
+    api.listsForCreate()
+      .then((res) => {
+        if (!cancelled) setAvailableLists(res.lists ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableLists(props.lists ?? []);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.isOpen, props.lists]);
 
   if (!props.isOpen) return null;
 
@@ -94,6 +111,13 @@ export function TaskComposer(props: TaskComposerProps) {
   const isToday = (date: Date) => isSameDay(date, new Date());
 
   const handleSubmit = () => {
+    const normalizedLines = draftText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const title = normalizedLines[0] ?? '';
+    const description = normalizedLines.slice(1).join('\n');
+
     if (!title.trim()) return;
 
     let dueAt: string | null = null;
@@ -110,6 +134,10 @@ export function TaskComposer(props: TaskComposerProps) {
 
     const isAgentAssignee = assignee?.startsWith('agent:');
     const agentId = isAgentAssignee && assignee ? assignee.slice(6) : null;
+    const remindOffsetMinutes =
+      dueAt && remind != null && remind !== ''
+        ? Number.parseInt(remind, 10)
+        : null;
 
     props.onSubmit({
       title: title.trim(),
@@ -123,6 +151,7 @@ export function TaskComposer(props: TaskComposerProps) {
         agentId,
         assignmentType: 'solo' as const
       } : undefined,
+      remindOffsetMinutes: Number.isFinite(remindOffsetMinutes as number) ? remindOffsetMinutes : null,
       rrule: repeat || undefined,
       sourceType: 'human',
       sourceRef: 'ui.task_composer'
@@ -141,12 +170,19 @@ export function TaskComposer(props: TaskComposerProps) {
   const remindOptions = [
     { value: null, label: '不提醒' },
     { value: '0', label: '准时' },
-    { value: '-5', label: '提前 5 分钟' },
-    { value: '-15', label: '提前 15 分钟' },
-    { value: '-30', label: '提前 30 分钟' },
-    { value: '-60', label: '提前 1 小时' },
-    { value: '-1440', label: '提前 1 天' }
+    { value: '5', label: '提前 5 分钟' },
+    { value: '15', label: '提前 15 分钟' },
+    { value: '30', label: '提前 30 分钟' },
+    { value: '60', label: '提前 1 小时' },
+    { value: '1440', label: '提前 1 天' }
   ];
+
+  const memberLabel = (member: any) =>
+    member?.displayName?.trim() || member?.user?.displayName || member?.user?.email || '未命名成员';
+
+  const currentMember = props.members?.find((m) => m.user?.id === props.currentUserId);
+  const selfLabel = currentMember ? memberLabel(currentMember) : '我自己';
+  const selectableMembers = (props.members ?? []).filter((m) => m.user?.id && m.user.id !== props.currentUserId);
 
   const formatDateDisplay = () => {
     if (!dueDate) return '设置截止日期';
@@ -166,31 +202,29 @@ export function TaskComposer(props: TaskComposerProps) {
       <div className="task-composer">
         {/* 标题输入 */}
         <div className="task-composer-header">
-          <input
-            type="text"
-            placeholder="准备做什么？"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
+          <textarea
+            placeholder={'什么项目\n具体干什么事情\n注意事项'}
+            value={draftText}
+            onChange={(e) => setDraftText(e.target.value)}
             autoFocus
+            rows={4}
+            style={{
+              width: '100%',
+              minHeight: '120px',
+              fontSize: '16px',
+              lineHeight: 1.7,
+              background: 'transparent',
+              border: 'none',
+              borderBottom: '1px solid var(--washi-dark)',
+              resize: 'vertical',
+              fontFamily: 'inherit',
+              color: 'var(--ink-deep)',
+              padding: 0
+            }}
           />
-          {description !== '' && (
-            <textarea
-              placeholder="添加描述..."
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              style={{
-                width: '100%',
-                marginTop: '12px',
-                minHeight: '60px',
-                fontSize: '14px',
-                background: 'transparent',
-                border: 'none',
-                borderBottom: '1px solid var(--washi-dark)',
-                resize: 'vertical',
-                fontFamily: 'inherit'
-              }}
-            />
-          )}
+          <div className="muted small" style={{ marginTop: '10px', lineHeight: 1.8 }}>
+            第一行：什么项目　第二行：具体干什么事情　第三行：注意事项
+          </div>
         </div>
 
         {/* 配置区域 */}
@@ -282,7 +316,7 @@ export function TaskComposer(props: TaskComposerProps) {
             <span className="icon">👤</span>
             <span className="label">指派人</span>
             <span className="value">
-              {assignee === 'me' ? '我自己' : assignee?.startsWith('agent:') ? `AI: ${props.agents?.find(a => a.id === assignee.slice(6))?.name || 'AI Agent'}` : assignee ? (props.members?.find(m => m.user?.id === assignee)?.user?.displayName || props.members?.find(m => m.user?.id === assignee)?.user?.email || '已指派') : '未指派'}
+              {assignee === 'me' ? selfLabel : assignee?.startsWith('agent:') ? `AI: ${props.agents?.find(a => a.id === assignee.slice(6))?.name || 'AI Agent'}` : assignee ? memberLabel(props.members?.find((m) => m.user?.id === assignee)) : '未指派'}
             </span>
             <span className="arrow">{expandedSection === 'assignee' ? '▲' : '▼'}</span>
           </div>
@@ -296,20 +330,20 @@ export function TaskComposer(props: TaskComposerProps) {
                 </div>
                 <div className={`composer-assignee-option ${assignee === 'me' ? 'selected' : ''}`} onClick={() => setAssignee('me')}>
                   <div className="avatar">我</div>
-                  <div className="name">我自己</div>
+                  <div className="name">{selfLabel}</div>
                   {assignee === 'me' && <span className="check">✓</span>}
                 </div>
                 {/* Workspace Members */}
-                {props.members?.filter(m => m.user?.id).map(m => (
+                {selectableMembers.map(m => (
                   <div
                     key={m.user.id}
                     className={`composer-assignee-option ${assignee === m.user.id ? 'selected' : ''}`}
                     onClick={() => setAssignee(m.user.id)}
                   >
                     <div className="avatar" style={{ background: 'var(--kochiku)' }}>
-                      {(m.user.displayName || m.user.email || '?')[0]}
+                      {memberLabel(m)[0]}
                     </div>
-                    <div className="name">{m.user.displayName || m.user.email}</div>
+                    <div className="name">{memberLabel(m)}</div>
                     {assignee === m.user.id && <span className="check">✓</span>}
                   </div>
                 ))}
@@ -335,11 +369,9 @@ export function TaskComposer(props: TaskComposerProps) {
             <span className="label">通知人</span>
             <span className="value">
               {notifyUser === 'me'
-                ? '我自己'
+                ? selfLabel
                 : notifyUser
-                  ? (props.members?.find((m) => m.user?.id === notifyUser)?.user?.displayName ||
-                     props.members?.find((m) => m.user?.id === notifyUser)?.user?.email ||
-                     '已设置')
+                  ? memberLabel(props.members?.find((m) => m.user?.id === notifyUser))
                   : '未设置'}
             </span>
             <span className="arrow">{expandedSection === 'notify' ? '▲' : '▼'}</span>
@@ -349,19 +381,19 @@ export function TaskComposer(props: TaskComposerProps) {
               <div className="composer-assignee-list">
                 <div className={`composer-assignee-option ${notifyUser === 'me' ? 'selected' : ''}`} onClick={() => setNotifyUser('me')}>
                   <div className="avatar">我</div>
-                  <div className="name">我自己（默认）</div>
+                  <div className="name">{selfLabel}（默认）</div>
                   {notifyUser === 'me' && <span className="check">✓</span>}
                 </div>
-                {props.members?.filter((m) => m.user?.id).map((m) => (
+                {selectableMembers.map((m) => (
                   <div
                     key={`notify-${m.user.id}`}
                     className={`composer-assignee-option ${notifyUser === m.user.id ? 'selected' : ''}`}
                     onClick={() => setNotifyUser(m.user.id)}
                   >
                     <div className="avatar" style={{ background: 'var(--accent)' }}>
-                      {(m.user.displayName || m.user.email || '?')[0]}
+                      {memberLabel(m)[0]}
                     </div>
-                    <div className="name">{m.user.displayName || m.user.email}</div>
+                    <div className="name">{memberLabel(m)}</div>
                     {notifyUser === m.user.id && <span className="check">✓</span>}
                   </div>
                 ))}
@@ -426,14 +458,14 @@ export function TaskComposer(props: TaskComposerProps) {
             <span className="icon">📋</span>
             <span className="label">区块</span>
             <span className="value">
-              {props.lists.find(l => l.id === selectedListId)?.name || '未选择区块'}
+              {availableLists.find(l => l.id === selectedListId)?.name || '未选择区块'}
             </span>
             <span className="arrow">{expandedSection === 'list' ? '▲' : '▼'}</span>
           </div>
           {expandedSection === 'list' && (
             <div className="task-composer-expand">
               <div className="composer-remind-options">
-                {props.lists.map(list => (
+                {availableLists.map(list => (
                   <div
                     key={list.id}
                     className={`composer-remind-option ${selectedListId === list.id ? 'selected' : ''}`}
@@ -451,7 +483,7 @@ export function TaskComposer(props: TaskComposerProps) {
         {/* 底部操作 */}
         <div className="task-composer-footer">
           <button className="secondary" onClick={props.onClose}>取消</button>
-          <button onClick={handleSubmit} disabled={!title.trim()}>创建任务</button>
+          <button onClick={handleSubmit} disabled={!draftText.trim()}>创建任务</button>
         </div>
       </div>
     </div>

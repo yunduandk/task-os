@@ -8,6 +8,10 @@ interface LoginPageProps {
 
 type Mode = 'login' | 'register';
 const DESKTOP_UI_BADGE = 'NEW · 2026-03-03';
+const DOWNLOAD_LINKS = [
+  { label: 'Windows 下载', href: '/downloads/task-os-0.1.0-x64-setup.exe' },
+  { label: 'mac 下载', href: '/downloads/task-os-0.1.0-aarch64.dmg' }
+] as const;
 
 function toZhAuthMessage(raw: string | undefined, code?: string): string {
   if (code === 'UNAUTHORIZED') return '邮箱或密码错误';
@@ -151,6 +155,18 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
 
   return (
     <div style={styles.container}>
+      <div style={styles.downloadActions}>
+        {DOWNLOAD_LINKS.map((link) => (
+          <a
+            key={link.href}
+            href={link.href}
+            style={styles.downloadButton}
+            download
+          >
+            {link.label}
+          </a>
+        ))}
+      </div>
       <div style={styles.card}>
         <div style={styles.logo}>
           <img src="/logo.png?v=20260311" alt="Task OS" style={styles.logoImage} />
@@ -310,22 +326,52 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#f5f5f5',
-    padding: '20px'
+    background: 'radial-gradient(circle at top left, rgba(108, 131, 150, 0.10), transparent 28%), linear-gradient(180deg, #FBFAF6 0%, #F2EEE7 100%)',
+    padding: '24px',
+    position: 'relative' as const
+  },
+  downloadActions: {
+    position: 'absolute' as const,
+    top: '24px',
+    right: '24px',
+    display: 'flex',
+    gap: '12px',
+    flexWrap: 'wrap' as const,
+    justifyContent: 'flex-end'
+  },
+  downloadButton: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: '112px',
+    padding: '11px 16px',
+    borderRadius: '999px',
+    border: '1px solid rgba(83, 101, 116, 0.18)',
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    color: '#31404b',
+    fontSize: '13px',
+    fontWeight: '600',
+    textDecoration: 'none',
+    letterSpacing: '0.02em',
+    boxShadow: '0 14px 30px rgba(31, 44, 53, 0.06)',
+    backdropFilter: 'blur(10px)'
   },
   card: {
-    backgroundColor: 'white',
-    borderRadius: '12px',
-    boxShadow: '0 4px 24px rgba(0, 0, 0, 0.1)',
-    padding: '40px',
+    backgroundColor: 'rgba(255, 253, 249, 0.96)',
+    borderRadius: '28px',
+    border: '1px solid rgba(83, 101, 116, 0.12)',
+    boxShadow: '0 28px 64px rgba(31, 44, 53, 0.1)',
+    padding: '44px 40px 36px',
     width: '100%',
-    maxWidth: '400px'
+    maxWidth: '420px',
+    marginTop: '36px',
+    backdropFilter: 'blur(12px)'
   },
   logo: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: '24px'
+    marginBottom: '28px'
   },
   logoImage: {
     width: '90px',
@@ -335,99 +381,108 @@ const styles: Record<string, React.CSSProperties> = {
   },
   newBadge: {
     marginLeft: '10px',
-    padding: '2px 8px',
+    padding: '4px 10px',
     borderRadius: '999px',
-    backgroundColor: '#EF4444',
-    color: '#fff',
-    fontSize: '11px',
+    backgroundColor: '#E6EDF3',
+    color: '#546D80',
+    fontSize: '10px',
     fontWeight: '700',
-    letterSpacing: '0.4px'
+    letterSpacing: '0.08em'
   },
   title: {
-    fontSize: '20px',
+    fontSize: '28px',
     fontWeight: '600',
-    color: '#111',
-    marginBottom: '8px',
+    color: '#1F2C35',
+    marginBottom: '10px',
+    letterSpacing: '-0.03em',
     textAlign: 'center' as const
   },
   subtitle: {
     fontSize: '14px',
-    color: '#666',
-    marginBottom: '24px',
+    color: '#64707C',
+    marginBottom: '28px',
+    lineHeight: 1.6,
     textAlign: 'center' as const
   },
   inputGroup: {
-    marginBottom: '16px'
+    marginBottom: '18px'
   },
   label: {
     display: 'block',
-    fontSize: '14px',
-    fontWeight: '500',
-    color: '#333',
-    marginBottom: '6px'
+    fontSize: '13px',
+    fontWeight: '600',
+    color: '#4A5863',
+    marginBottom: '8px',
+    letterSpacing: '0.02em'
   },
   input: {
     width: '100%',
-    padding: '12px 16px',
-    fontSize: '16px',
-    border: '1px solid #ddd',
-    borderRadius: '8px',
+    padding: '13px 16px',
+    fontSize: '15px',
+    border: '1px solid rgba(83, 101, 116, 0.14)',
+    borderRadius: '16px',
     outline: 'none',
-    transition: 'border-color 0.2s',
-    boxSizing: 'border-box' as const
+    transition: 'border-color 0.2s, box-shadow 0.2s, background-color 0.2s',
+    boxSizing: 'border-box' as const,
+    backgroundColor: '#F6F8FA',
+    color: '#22313B'
   },
   button: {
     width: '100%',
     padding: '14px',
-    fontSize: '16px',
+    fontSize: '15px',
     fontWeight: '600',
-    color: 'white',
-    backgroundColor: '#4F46E5',
+    color: '#F8FBFF',
+    background: 'linear-gradient(135deg, #5C768B 0%, #465D70 100%)',
     border: 'none',
-    borderRadius: '8px',
+    borderRadius: '16px',
     cursor: 'pointer',
-    transition: 'background-color 0.2s',
-    marginTop: '8px'
+    transition: 'transform 0.2s, box-shadow 0.2s',
+    marginTop: '10px',
+    boxShadow: '0 16px 28px rgba(69, 93, 112, 0.22)',
+    letterSpacing: '0.02em'
   },
   buttonDisabled: {
-    backgroundColor: '#a5a5a5',
+    background: '#9AA7B2',
     cursor: 'not-allowed'
   },
   error: {
     padding: '12px',
     marginBottom: '16px',
     fontSize: '14px',
-    color: '#DC2626',
-    backgroundColor: '#FEE2E2',
-    borderRadius: '8px',
+    color: '#A04E4E',
+    backgroundColor: '#F7E9E7',
+    borderRadius: '14px',
+    border: '1px solid rgba(160, 78, 78, 0.14)',
     textAlign: 'center' as const
   },
   success: {
     padding: '12px',
     marginBottom: '16px',
     fontSize: '14px',
-    color: '#059669',
-    backgroundColor: '#ECFDF5',
-    borderRadius: '8px',
+    color: '#557263',
+    backgroundColor: '#EAF3EE',
+    borderRadius: '14px',
+    border: '1px solid rgba(85, 114, 99, 0.14)',
     textAlign: 'center' as const
   },
   switchRow: {
     display: 'flex',
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: '20px',
+    marginTop: '22px',
     gap: '8px'
   },
   switchText: {
     fontSize: '14px',
-    color: '#666'
+    color: '#6B7783'
   },
   linkButton: {
     background: 'none',
     border: 'none',
-    color: '#4F46E5',
+    color: '#556F84',
     fontSize: '14px',
-    fontWeight: '500',
+    fontWeight: '600',
     cursor: 'pointer',
     padding: '0'
   },
